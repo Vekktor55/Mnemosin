@@ -18,8 +18,12 @@
  *           durable command idempotency и COLD-backed scene object facts
  *   1.1.0 — Трек A / Шаг A1: FloorManifest + FloorTaskDefinition (D302) —
  *           data-driven граница этажа между серверными механиками и графикой
+ *   1.2.0 — Трек A / Шаг A1.2: доменные контракты прототипа v1 (роли,
+ *           инвентарь, шприцы, приборы, искажения Носителя, цикл матча,
+ *           планируемые v1-сообщения) — аддитивно, без изменения активных
+ *           схем P04–P06
  */
-export const CONTRACTS_VERSION = '1.1.0';
+export const CONTRACTS_VERSION = '1.2.0';
 
 // --- базовые
 export * from './ids.js';
@@ -71,6 +75,10 @@ export * from './worldpack.js';
 
 // --- Floor Manifest (Трек A / Шаг A1, D302): data-driven граница этажа
 export * from './floor-manifest.js';
+
+// --- Доменные контракты прототипа v1 (Трек A / Шаг A1.2): роли, инвентарь,
+//     шприцы, приборы, искажения Носителя, цикл матча, планируемые v1-сообщения
+export * from './v1/index.js';
 
 // --- конфигурация (D162): доменные понятия CapabilitySchema и ProviderPolicySchema
 //     определены в ./capability.js; env-схема и limits.yaml остаются в

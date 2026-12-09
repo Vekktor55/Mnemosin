@@ -19,9 +19,78 @@
 - **Minor** (`X.Y+1.0`) — добавление новых схем/типов без изменения существующих.
 - **Patch** (`X.Y.Z+1`) — уточнение валидации без изменения формы.
 
-**Текущее состояние:** `package.json` `0.4.0` отстаёт от `CONTRACTS_VERSION` `1.0.0` —
+**Текущее состояние:** `package.json` `0.4.0` отстаёт от `CONTRACTS_VERSION` `1.2.0` —
 это **pre-existing mismatch**, не требующий исправления, пока пакет `private` и не публикуется.
-`CONTRACTS_VERSION` `1.0.0` синхронизирован с записью `## 1.0.0` ниже.
+`CONTRACTS_VERSION` `1.2.0` синхронизирован с записью `## 1.2.0` ниже.
+
+---
+
+## 1.2.0 — 2026-12-10 (Трек A / Шаг A1.2: доменные контракты прототипа v1)
+
+### Added
+
+- Модуль `shared/contracts/src/v1/` — доменные контракты прототипа v1:
+  - `v1-roles` — `V1RoleSchema` (`civilian`/`detective`/`carrier`/`traitor`),
+    `V1RoleTableSchema` (1 Носитель, 1–2 Предателя), `V1RoleStateSchema`
+    (асимметричная амнезия: знает ли игрок роль, раскрытые карточки),
+    `V1DetectiveScanStateSchema`, `V1DetectiveScanResultSchema` (приватный
+    «остаточный химический фон», одинаковый для улики Предателя и Носителя),
+    `V1ScanTargetNotificationSchema`.
+  - `v1-inventory` — `V1InventorySchema` (ровно 1 активный слот + 1 скрытый
+    слот улики), `V1ActiveSlotSchema`/`V1HiddenSlotSchema` (discriminated union),
+    `V1SyringeStateSchema` (clean/contaminated, отложенные симптомы, привязка к
+    носителю или слоту установки), `V1NeutralizerStateSchema`,
+    `V1ItemTransferStateSchema`.
+  - `v1-devices` — `V1GeneratorStateSchema` (online/sabotaged, кулдаун саботажа),
+    `V1PurifierStateSchema` (idle/purifying/paused_no_power/completed),
+    `V1TrashBinEventSchema` (безличная запись урны), `V1ProtocolCardSchema`
+    (двухслойная карточка: 1–2 строки протокола + выделенная пометка,
+    `visibility: 'private'`), `V1TerminalZoneSummarySchema`,
+    `V1TerminalLogEntrySchema`, `V1TerminalSummarySchema`.
+  - `v1-perception` — `PerceptionDistortionFlagSchema` (строгий
+    discriminated union: `terminal_data_shift` для 1-го этажа и
+    `action_label_substitution` для 2–5 этажей), типизированные payload-шаблоны.
+  - `v1-match` — `V1MatchPhaseSchema` (6 фаз v1), `V1MatchConfigSchema`
+    (`totalFloors` 3..5, окно эвакуации/стерилизации 10–20 с, шлюз 90–120 с),
+    `V1AirlockVoteStateSchema`, `V1DeactivationSensorSchema`,
+    `V1AirlockStateSchema`, `V1AirlockVoteResultSchema`, `V1EjectionNoticeSchema`,
+    `V1MatchResultSchema` (условия окончания), `V1PostgameGuessSchema`,
+    `V1TimelineEventSchema`, `V1PostgameRevealSchema` (хронология 4–6 событий).
+  - `v1-protocol` — планируемые v1-сообщения: 10 клиентских команд
+    (`scene:hold:start|cancel`, `scene:item:pickup|transfer|insert`,
+    `scene:scan:start`, `scene:terminal:read`, `match:airlock:ready|vote`,
+    `match:postgame:guess`) и 12 серверных событий (`scene:hold:state|result`,
+    `scene:item:ack|state`, `scene:scan:state|result`,
+    `scene:perception:distort`, `scene:terminal:summary`,
+    `match:airlock:state|result`, `match:postgame:guess:ack|reveal`),
+    а также отдельные конверты `V1ClientEnvelopeSchema` / `V1ServerEnvelopeSchema`.
+
+### Privacy invariants
+
+- Публичные схемы v1 — сводка и журнал информационного терминала, датчик
+  дезактивации, результат голосования в шлюзе, безличная запись урны —
+  **не содержат** ни имён игроков, ни `playerId`, ни ролей. Попытка передать
+  `playerId`/`playerName`/`role` отклоняется валидацией (покрыто contract-тестами).
+- Уточнение к наброску `NETWORK_PROTOCOL.md` §27.7: публичный результат
+  голосования сообщает только `outcome` и `ejectedCount` — идентичность
+  изгнанного не передаётся; изгнанный получает приватное уведомление
+  `V1EjectionNoticeSchema`. Это уточнение усиливает приватность и не меняет
+  согласованное «изгнание не раскрывает роль».
+- Приватные сведения (карточка протокола, результат проверки Детектива, флаги
+  искажений Носителя) — отдельные схемы; в общую сцену не попадают.
+
+### Compatibility notes
+
+- Изменение **minor** (добавление новых схем); активные публичные схемы
+  (`SpatialWorldPackSchema`, `FloorManifestSchema`, `realtime.ts`, `scene.ts`,
+  `cold/*`) **не менялись** — существующие тесты P04–P06 проходят без правок.
+- v1-каталог вынесен в отдельный модуль и **не входит** в активный
+  `WsEnvelopeSchema`: подключение v1-сообщений к активному realtime-каталогу —
+  отдельная задача (A2/A3).
+- Тематика этажей и количество задач не хардкодятся; числа таймеров и
+  длительностей — PROTOTYPE-ONLY диапазоны, согласованные владельцем.
+- Production durability guarantees HC-06…HC-10 этим версионированием не
+  закрываются.
 
 ---
 
