@@ -248,9 +248,13 @@ PixiJS не является источником истинных коорди�
 
 ### 4.5.1. Что описывает манифест
 
+> Реализованная форма контракта — `FloorManifestSchema` в `shared/contracts/src/floor-manifest.ts`
+> (`CONTRACTS_VERSION` 1.1.0); ниже — её сокращённое отражение.
+
 ```ts
 interface FloorManifest {
-  readonly floorId: string;
+  readonly manifestVersion: 1;
+  readonly floorId: FloorId;
   readonly floorIndex: number; // 1..totalFloors
   readonly grid: {
     readonly cellsX: number;
@@ -258,26 +262,40 @@ interface FloorManifest {
     readonly tileWidth: number;
     readonly tileDepth: number;
   };
-  readonly collision: {
-    readonly solidCells: readonly GridCell[];
-    readonly blockingEdges: readonly GridEdge[];
+  readonly bounds: {
+    readonly minGx: number;
+    readonly minGy: number;
+    readonly maxGx: number;
+    readonly maxGy: number;
   };
-  readonly terminalZones: readonly {
+  readonly cells: readonly GridCell[]; // форма World Pack cell (+ walkable/terrain/blocksVision)
+  readonly edges: readonly GridEdge[]; // форма World Pack edge (+ portalId)
+  readonly portals: readonly GridPortal[]; // форма World Pack portal (+ initialState/stateObjectId)
+  readonly zones: readonly {
     readonly zoneId: string;
     readonly cells: readonly GridCell[];
+    readonly rect?: {
+      readonly minGx: number;
+      readonly minGy: number;
+      readonly maxGx: number;
+      readonly maxGy: number;
+    };
   }[];
   readonly spawnPoints: readonly { readonly spawnId: string; readonly cell: GridCell }[];
-  readonly interactionAnchors: readonly {
+  readonly anchors: readonly {
     readonly anchorId: string;
     readonly cell: GridCell;
-    readonly kind: 'generator' | 'terminal' | 'urn' | 'decontamination' | 'task';
+    readonly kind: FloorAnchorKind; // generator | info_terminal | purifier | trash_bin |
+    //                                protocol_stand | airlock_door | evacuation_zone | task
     readonly taskId?: string;
   }[];
-  readonly tasks: readonly FloorTaskDefinition[];
-  readonly lightSources: readonly {
+  readonly tasks: readonly FloorTaskDefinition[]; // hold | pickup_insert | keypad | read
+  readonly lights: readonly {
     readonly lightId: string;
     readonly cell: GridCell;
     readonly radius: number;
+    readonly generatorPowered?: boolean;
+    readonly generatorAnchorId?: string;
   }[];
   readonly visuals?: { readonly albedo?: string; readonly normal?: string; readonly data?: string };
 }

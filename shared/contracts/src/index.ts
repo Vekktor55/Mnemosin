@@ -16,8 +16,10 @@
  *   0.7.0 — Zod 4.6.7: prefault/record/type API и общий формат ошибок HTTP/WS
  *   1.0.0 — P06: strict scene:durable-event envelope, revisioned COLD journal,
  *           durable command idempotency и COLD-backed scene object facts
+ *   1.1.0 — Трек A / Шаг A1: FloorManifest + FloorTaskDefinition (D302) —
+ *           data-driven граница этажа между серверными механиками и графикой
  */
-export const CONTRACTS_VERSION = '1.0.0';
+export const CONTRACTS_VERSION = '1.1.0';
 
 // --- базовые
 export * from './ids.js';
@@ -66,6 +68,9 @@ export * from './transport/realtime.js';
 
 // --- World Pack (P03)
 export * from './worldpack.js';
+
+// --- Floor Manifest (Трек A / Шаг A1, D302): data-driven граница этажа
+export * from './floor-manifest.js';
 
 // --- конфигурация (D162): доменные понятия CapabilitySchema и ProviderPolicySchema
 //     определены в ./capability.js; env-схема и limits.yaml остаются в

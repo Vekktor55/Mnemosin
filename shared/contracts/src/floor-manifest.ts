@@ -1,0 +1,344 @@
+import { z } from 'zod';
+
+import { FloorId, ObjectId } from './ids.js';
+import { GridCellSchema } from './transport/spatial.js';
+
+/**
+ * `FloorManifest` — декларативный манифест этажа прототипа v1 (D302 в
+ * `docs/ARCHITECTURE.md` §1.5, `docs/SYSTEM_ARCHITECTURE.md` §4.5).
+ *
+ * ГРАНИЦА ТРЕКОВ. Манифест — единственная точка пересечения Трека A (серверные
+ * механики) и Трека B (графика и наполнение этажей):
+ *  - сервер читает геометрию, зоны, якоря, задачи и свет — и НЕ читает `visuals`;
+ *  - клиент дополнительно читает `visuals` (ссылки на Albedo/Normal/Data и
+ *    калибровку проекции);
+ *  - тематика этажа и количество задач задаются конфигом, а не кодом.
+ *
+ * МАСШТАБИРОВАНИЕ ШАПКИ. Схема описывает формат манифеста, а не канон чисел:
+ * длительности удержаний, радиусы, коды и прочие значения — конфигурация
+ * контента (PROTOTYPE-ONLY), а не игровое правило.
+ *
+ * Координатная конвенция — G2 (`docs/WORLD_SIMULATION.md` §2.3):
+ * клетка (gx, gy) занимает [gx, gx+1) × [gy, gy+1); клетка = floor(x), floor(y).
+ */
+
+/** Версия формата манифеста. Повышается при breaking-изменениях формы. */
+export const FLOOR_MANIFEST_VERSION = 1;
+
+// ---------------------------------------------------------------------------
+// Задачи этажа
+// ---------------------------------------------------------------------------
+
+/**
+ * Закрытый набор примитивов задачи (`docs/WORLD_SIMULATION.md` §21.8.1).
+ * Пятый примитив — отдельное решение и изменение контрактов.
+ */
+export const FloorTaskPrimitiveSchema = z.enum(['hold', 'pickup_insert', 'keypad', 'read']);
+export type FloorTaskPrimitive = z.infer<typeof FloorTaskPrimitiveSchema>;
+
+/** Условия доступности задачи (абстрактные, без привязки к теме этажа). */
+export const FloorTaskAvailabilitySchema = z
+  .object({
+    /** Требуется исправное питание генератора. */
+    requiresGeneratorPower: z.boolean().optional(),
+    /** Требуется предмет в инвентаре (для `pickup_insert`). */
+    requiredItemId: z.string().min(1).max(60).optional(),
+    /** Задача открывается после события (идентификатор события матча). */
+    requiredEventId: z.string().min(1).max(60).optional(),
+    /** Задача доступна не раньше указанного этажа. */
+    minFloorIndex: z.number().int().positive().optional(),
+  })
+  .strict();
+export type FloorTaskAvailability = z.infer<typeof FloorTaskAvailabilitySchema>;
+
+const floorTaskBase = {
+  /** Идентификатор задачи в пределах этажа. */
+  taskId: z.string().min(1).max(60),
+  /** Отображаемое название (содержимое — забота Трека B). */
+  title: z.string().min(1).max(120),
+  /** Основной якорь взаимодействия: рядом с ним игрок выполняет задачу. */
+  anchorId: z.string().min(1).max(60),
+  /** Радиус proximity (в клетках), в котором задача доступна игроку. */
+  proximityRadius: z.number().finite().positive().max(4).optional(),
+  /** Условия доступности. */
+  availability: FloorTaskAvailabilitySchema.optional(),
+} as const;
+
+/**
+ * `hold` — удержание взаимодействия N миллисекунд.
+ * Примеры применения: ремонт генератора, очистка шприца, осмотр урны.
+ */
+export const FloorHoldTaskSchema = z
+  .object({
+    ...floorTaskBase,
+    primitive: z.literal('hold'),
+    durationMs: z.number().int().positive().max(600_000),
+  })
+  .strict();
+
+/**
+ * `pickup_insert` — взять предмет в якоре-источнике и вставить/использовать
+ * в якоре-цели. Примеры: вставка шприца, загрузка капсулы, подача документа.
+ */
+export const FloorPickupInsertTaskSchema = z
+  .object({
+    ...floorTaskBase,
+    primitive: z.literal('pickup_insert'),
+    /** Якорь, где предмет берётся. */
+    sourceAnchorId: z.string().min(1).max(60),
+    /** Якорь, куда предмет вставляется/используется. */
+    targetAnchorId: z.string().min(1).max(60),
+    /** Идентификатор перемещаемого предмета. */
+    itemId: z.string().min(1).max(60),
+    /** Длительность вставки (опционально — может быть мгновенной). */
+    durationMs: z.number().int().positive().max(600_000).optional(),
+  })
+  .strict();
+
+/**
+ * `keypad` — ввод последовательности на клавиатуре. Примеры: доступ в помещение,
+ * включение стенда.
+ */
+export const FloorKeypadTaskSchema = z
+  .object({
+    ...floorTaskBase,
+    primitive: z.literal('keypad'),
+    /** Якорь клавиатуры/пульта. */
+    targetAnchorId: z.string().min(1).max(60),
+    /** Вводимая последовательность символов (цифры, буквы, `#`, `*`). */
+    sequence: z
+      .array(z.string().regex(/^[0-9A-Za-z#*]$/))
+      .min(1)
+      .max(32),
+  })
+  .strict();
+
+/**
+ * `read` — прочитать документ, карточку или стенд. Примеры: изучение протокола,
+ * памятки, журнала.
+ */
+export const FloorReadTaskSchema = z
+  .object({
+    ...floorTaskBase,
+    primitive: z.literal('read'),
+    /** Якорь читаемого узла. */
+    targetAnchorId: z.string().min(1).max(60),
+    /** Ссылка на читаемое содержимое (ключ в контент-каталоге). */
+    contentRef: z.string().min(1).max(120),
+  })
+  .strict();
+
+/**
+ * Задача этажа — строгое discriminated union по примитиву.
+ * Тематические задания не хардкодятся: только примитив и абстрактные параметры.
+ */
+export const FloorTaskDefinitionSchema = z.discriminatedUnion('primitive', [
+  FloorHoldTaskSchema,
+  FloorPickupInsertTaskSchema,
+  FloorKeypadTaskSchema,
+  FloorReadTaskSchema,
+]);
+export type FloorTaskDefinition = z.infer<typeof FloorTaskDefinitionSchema>;
+export type FloorHoldTask = z.infer<typeof FloorHoldTaskSchema>;
+export type FloorPickupInsertTask = z.infer<typeof FloorPickupInsertTaskSchema>;
+export type FloorKeypadTask = z.infer<typeof FloorKeypadTaskSchema>;
+export type FloorReadTask = z.infer<typeof FloorReadTaskSchema>;
+
+// ---------------------------------------------------------------------------
+// Геометрия и содержимое манифеста
+// ---------------------------------------------------------------------------
+
+/** Целочисленные границы сетки этажа (включительно), как в World Pack. */
+export const FloorBoundsSchema = z
+  .object({
+    minGx: z.number().int(),
+    minGy: z.number().int(),
+    maxGx: z.number().int(),
+    maxGy: z.number().int(),
+  })
+  .strict();
+export type FloorBounds = z.infer<typeof FloorBoundsSchema>;
+
+/** Параметры сетки отображения (числа — калибровка, не игровое правило). */
+export const FloorGridSchema = z
+  .object({
+    cellsX: z.number().int().positive(),
+    cellsY: z.number().int().positive(),
+    tileWidth: z.number().finite().positive(),
+    tileDepth: z.number().finite().positive(),
+  })
+  .strict();
+export type FloorGrid = z.infer<typeof FloorGridSchema>;
+
+/**
+ * Клетка этажа: проходимость и тег поверхности.
+ * Форма совместима с `WorldPackCellSchema` (совпадают `gx`/`gy`/`walkable`/
+ * `terrain`/`blocksVision`), поэтому геометрию World Pack можно перенести в
+ * манифест без потери полей.
+ */
+export const FloorCellSchema = z
+  .object({
+    gx: z.number().int(),
+    gy: z.number().int(),
+    walkable: z.boolean(),
+    terrain: z.string().min(1).max(40).optional(),
+    /** Блокирует ли площадь клетки обзор (как в World Pack). */
+    blocksVision: z.boolean().optional(),
+  })
+  .strict();
+export type FloorCell = z.infer<typeof FloorCellSchema>;
+
+/** Граница между соседними клетками (форма совместима с `WorldPackEdgeSchema`). */
+export const FloorEdgeSchema = z
+  .object({
+    from: GridCellSchema,
+    to: GridCellSchema,
+    blocksMovement: z.boolean(),
+    blocksVision: z.boolean().optional(),
+    portalId: z.string().min(1).max(60).optional(),
+  })
+  .strict();
+export type FloorEdge = z.infer<typeof FloorEdgeSchema>;
+
+/** Дверь/проход этажа (форма совместима с `WorldPackPortalSchema`). */
+export const FloorPortalSchema = z
+  .object({
+    portalId: z.string().min(1).max(60),
+    kind: z.enum(['door', 'passage']),
+    cells: z.tuple([GridCellSchema, GridCellSchema]),
+    /** Ссылка на объект, представляющий дверь/механизм (как в World Pack). */
+    stateObjectId: ObjectId.optional(),
+    initialState: z.enum(['open', 'closed', 'locked']).optional(),
+  })
+  .strict();
+export type FloorPortal = z.infer<typeof FloorPortalSchema>;
+
+/**
+ * Именованная зона этажа — источник агрегированной сводки информационного
+ * терминала (количество силуэтов по зонам, без имён).
+ */
+export const FloorZoneSchema = z
+  .object({
+    zoneId: z.string().min(1).max(60),
+    label: z.string().min(1).max(80).optional(),
+    /** Клетки зоны. */
+    cells: z.array(GridCellSchema).min(1),
+    /** Прямоугольное покрытие зоны (опционально, для сводки по площади). */
+    rect: FloorBoundsSchema.optional(),
+  })
+  .strict();
+export type FloorZone = z.infer<typeof FloorZoneSchema>;
+
+/** Точка спавна игрока на этаже (ссылка на клетку, а не на позицию). */
+export const FloorSpawnPointSchema = z
+  .object({
+    spawnId: z.string().min(1).max(60),
+    cell: GridCellSchema,
+    label: z.string().min(1).max(60).optional(),
+  })
+  .strict();
+export type FloorSpawnPoint = z.infer<typeof FloorSpawnPointSchema>;
+
+/** Типы интерактивных якорей приборов прототипа v1. */
+export const FLOOR_ANCHOR_KINDS = [
+  'generator',
+  'info_terminal',
+  'purifier',
+  'trash_bin',
+  'protocol_stand',
+  'airlock_door',
+  'evacuation_zone',
+  'task',
+] as const;
+export const FloorAnchorKindSchema = z.enum(FLOOR_ANCHOR_KINDS);
+export type FloorAnchorKind = z.infer<typeof FloorAnchorKindSchema>;
+
+/** Якорь объекта взаимодействия (прибор v1 или якорь задачи). */
+export const FloorAnchorSchema = z
+  .object({
+    anchorId: z.string().min(1).max(60),
+    cell: GridCellSchema,
+    kind: FloorAnchorKindSchema,
+    label: z.string().min(1).max(80).optional(),
+    /** Для `kind: 'task'` — задача, обслуживаемая якорем. */
+    taskId: z.string().min(1).max(60).optional(),
+  })
+  .strict();
+export type FloorAnchor = z.infer<typeof FloorAnchorSchema>;
+
+/** Источник света этажа (может зависеть от генератора). */
+export const FloorLightSchema = z
+  .object({
+    lightId: z.string().min(1).max(60),
+    cell: GridCellSchema,
+    radius: z.number().finite().positive().max(64),
+    intensity: z.number().finite().nonnegative().max(4).optional(),
+    /** RGB в диапазоне [0, 1]. */
+    color: z
+      .tuple([
+        z.number().finite().nonnegative().max(1),
+        z.number().finite().nonnegative().max(1),
+        z.number().finite().nonnegative().max(1),
+      ])
+      .optional(),
+    /** Свет гаснет при отключённом генераторе. */
+    generatorPowered: z.boolean().optional(),
+    /** Якорь генератора, питающего свет (если `generatorPowered`). */
+    generatorAnchorId: z.string().min(1).max(60).optional(),
+  })
+  .strict();
+export type FloorLight = z.infer<typeof FloorLightSchema>;
+
+/**
+ * Визуальные слои и калибровка проекции — **данные Трека B**.
+ * Секция опциональна: сервер её не читает и не требует.
+ */
+export const FloorVisualsSchema = z
+  .object({
+    albedo: z.string().min(1).max(200).optional(),
+    normal: z.string().min(1).max(200).optional(),
+    data: z.string().min(1).max(200).optional(),
+    /** Калибровка клиентской проекции (3/4 oblique, WS-19). */
+    projection: z
+      .object({
+        tileWidth: z.number().finite().positive().optional(),
+        tileDepth: z.number().finite().positive().optional(),
+        originX: z.number().finite().optional(),
+        originY: z.number().finite().optional(),
+        elevationStep: z.number().finite().positive().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type FloorVisuals = z.infer<typeof FloorVisualsSchema>;
+
+/**
+ * Манифест этажа прототипа v1.
+ *
+ * Обратная совместимость: геометрические секции (`bounds`, `cells`, `edges`,
+ * `portals`) повторяют форму `SpatialWorldPackSchema`, поэтому манифест можно
+ * собрать из World Pack без изменения его схемы и наоборот.
+ */
+export const FloorManifestSchema = z
+  .object({
+    /** Версия формата манифеста. */
+    manifestVersion: z.literal(FLOOR_MANIFEST_VERSION),
+    floorId: FloorId,
+    /** Порядковый номер этажа в матче (1..totalFloors). */
+    floorIndex: z.number().int().positive(),
+    grid: FloorGridSchema,
+    bounds: FloorBoundsSchema,
+    cells: z.array(FloorCellSchema).min(1),
+    edges: z.array(FloorEdgeSchema).default([]),
+    portals: z.array(FloorPortalSchema).default([]),
+    zones: z.array(FloorZoneSchema).min(1),
+    spawnPoints: z.array(FloorSpawnPointSchema).min(1),
+    anchors: z.array(FloorAnchorSchema).min(1),
+    tasks: z.array(FloorTaskDefinitionSchema).min(1),
+    lights: z.array(FloorLightSchema).default([]),
+    /** Секция Трека B: сервер её не читает. */
+    visuals: FloorVisualsSchema.optional(),
+  })
+  .strict();
+export type FloorManifest = z.infer<typeof FloorManifestSchema>;

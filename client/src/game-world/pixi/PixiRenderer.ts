@@ -16,17 +16,7 @@
  * Рендер-цикл принадлежит GameWorld (независим от WebSocket); здесь только
  * отрисовка по мировым координатам через GridProjection.
  */
-import {
-  Application,
-  Assets,
-  Container,
-  Filter,
-  Graphics,
-  Rectangle,
-  Sprite,
-  Texture,
-  UniformGroup,
-} from 'pixi.js';
+import { Application, Assets, Container, Filter, Graphics, Rectangle, Sprite, Texture, UniformGroup } from 'pixi.js';
 
 import { depthKey, depthTieBreak } from '../projection/GridProjection.js';
 import type { GridProjection, WorldPoint } from '../projection/GridProjection.js';
@@ -539,7 +529,7 @@ export class PixiRenderer {
     let dir = entry.dir;
     if (moving) {
       // S,W,N,E: доминирующая ось мирового смещения
-      dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 3 : 1) : (dy > 0 ? 0 : 2);
+      dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 3 : 1) : dy > 0 ? 0 : 2;
     }
     if (this.tracks !== null) dir = Math.min(dir, this.tracks.length - 1);
     if (dir !== entry.dir || moving !== entry.moving || own !== entry.own) entry.t = 0;
@@ -556,8 +546,7 @@ export class PixiRenderer {
       entry.sprite.texture = tex;
       entry.sprite.anchor.set(HERO_SHEET.anchor.x, HERO_SHEET.anchor.y);
       entry.sprite.tint = own ? 0xffffff : PLAYER_REMOTE_TINT;
-      entry.sprite.filters =
-        this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
+      entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
       this.syncPlayerFrameUV(entry, tex);
     } else {
       entry.sprite.filters = null;
@@ -657,25 +646,29 @@ export class PixiRenderer {
     return this.charNormalSource !== null && this.charAoSource !== null;
   }
 
-  private frameAt(
-    track: readonly Texture[],
-    elapsedSec: number,
-    fps: number,
-    pingPong: boolean,
-  ): Texture {
+  private frameAt(track: readonly Texture[], elapsedSec: number, fps: number, pingPong: boolean): Texture {
     const n = track.length;
-    if (n <= 1) return track[0];
+    const first = track[0];
+    if (first === undefined) throw new Error('пустой спрайт-трек персонажа');
+    if (n <= 1) return first;
     const step = Math.floor(Math.max(0, elapsedSec) * fps);
-    if (!pingPong) return track[step % n];
+    if (!pingPong) {
+      const frame = track[step % n];
+      if (frame === undefined) throw new Error('индекс кадра вне спрайт-трека');
+      return frame;
+    }
     const period = 2 * (n - 1);
     const pos = step % period;
     const index = pos < n ? pos : period - pos;
-    return track[index];
+    const frame = track[index];
+    if (frame === undefined) throw new Error('индекс кадра вне спрайт-трека');
+    return frame;
   }
 
   private currentTrack(entry: PlayerSprite): Texture[] | null {
     if (this.tracks === null) return null;
     const track = this.tracks[Math.min(entry.dir, this.tracks.length - 1)];
+    if (track === undefined) return null;
     return entry.moving ? track.walk : track.idle;
   }
 
@@ -737,6 +730,7 @@ export class PixiRenderer {
     let count = 0;
     for (let i = 0; i < this.lights.length && count < MAX_LIGHTS; i += 1) {
       const light = this.lights[i];
+      if (light === undefined) continue;
       const intensity = this.computeLightIntensity(light, this.elapsedSec);
 
       const marker = this.lightMarkerNodes[i];
@@ -773,10 +767,7 @@ export class PixiRenderer {
     if (light.flicker !== undefined && light.flicker.amount > 0) {
       const seed = light.flicker.seed ?? 0;
       const t = timeSec * light.flicker.speed + seed;
-      const wave =
-        0.5 +
-        0.3 * Math.sin(t * 2.1) +
-        0.2 * Math.sin(t * 7.3 + 1.7) * Math.cos(t * 13.1);
+      const wave = 0.5 + 0.3 * Math.sin(t * 2.1) + 0.2 * Math.sin(t * 7.3 + 1.7) * Math.cos(t * 13.1);
       intensity *= 1 - light.flicker.amount * (1 - wave);
     }
     return Math.max(0, intensity);
@@ -827,12 +818,12 @@ export class PixiRenderer {
       }
       if (e.key === 'b' || e.key === 'B' || e.key === 'и' || e.key === 'И') {
         this.blackoutMode = !this.blackoutMode;
-        console.info('[scene-light] аварийный режим (blackout):', this.blackoutMode);
+        console.warn('[scene-light] аварийный режим (blackout):', this.blackoutMode);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     this.onKeyDown = onKeyDown;
-    console.info('[scene-light] клавиши: L = вкл/выкл свет | M = маркеры ламп | B = аварийный режим');
+    console.warn('[scene-light] клавиши: L = вкл/выкл свет | M = маркеры ламп | B = аварийный режим');
   }
 
   private applyLightFiltersVisibility(): void {
@@ -840,12 +831,10 @@ export class PixiRenderer {
       this.lightMarkersContainer.visible = this.showLightMarkers && this.lightEnabled;
     }
     for (const entry of this.players.values()) {
-      entry.sprite.filters =
-        this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
+      entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
     }
     if (this.roomSprite !== null) {
-      this.roomSprite.filters =
-        this.lightEnabled && this.roomLightFilter !== null ? [this.roomLightFilter] : null;
+      this.roomSprite.filters = this.lightEnabled && this.roomLightFilter !== null ? [this.roomLightFilter] : null;
     }
   }
 
@@ -861,7 +850,11 @@ export class PixiRenderer {
     };
 
     try {
-      if (!Array.isArray(HERO_SHEET.dirs) || HERO_SHEET.dirs.length === 0) {
+      // `dirs` приходит из сгенерированного листа как const-кортеж, поэтому тип `.length`
+      // сужается до литерала и сравнение с 0 даёт TS2367. Проверяем emptiness через
+      // runtime-массив, не меняя форму данных листа.
+      const dirNames: readonly string[] = HERO_SHEET.dirs;
+      if (dirNames.length === 0) {
         throw new Error('HERO_SHEET.dirs пуст или отсутствует — пересоберите лист (pack_sheet.py)');
       }
       const texture = (await Assets.load(HERO_SHEET.image)) as Texture;
@@ -886,7 +879,8 @@ export class PixiRenderer {
         const baseRow = d * rowsPerDir;
         const walk = cut(baseRow, walkFrames);
         let idle = cut(baseRow + rowsPerWalk, idleFrames);
-        if (idle.length === 0 && walk.length > 0) idle = [walk[0]];
+        const firstWalk = walk[0];
+        if (idle.length === 0 && firstWalk !== undefined) idle = [firstWalk];
         return { walk: walk.length > 0 ? walk : idle, idle };
       });
 
@@ -896,11 +890,10 @@ export class PixiRenderer {
 
       for (const entry of this.players.values()) {
         this.ensurePlayerLightFilter(entry);
-        entry.sprite.filters =
-          this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
+        entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
       }
 
-      console.info(
+      console.warn(
         '[char] sheet ok:',
         HERO_SHEET.image,
         texture.width,
@@ -936,10 +929,10 @@ export class PixiRenderer {
     const aoUrl = sheetMeta.aoImage ?? DEFAULT_HERO_AO_IMAGE;
 
     try {
-      const [normalTex, aoTex] = (await Promise.all([
-        Assets.load(normalUrl),
-        Assets.load(aoUrl),
-      ])) as [Texture, Texture];
+      const [normalTex, aoTex] = (await Promise.all([Assets.load(normalUrl), Assets.load(aoUrl)])) as [
+        Texture,
+        Texture,
+      ];
 
       for (const tex of [normalTex, aoTex]) {
         tex.source.scaleMode = 'nearest';
@@ -947,7 +940,7 @@ export class PixiRenderer {
       }
       this.charNormalSource = normalTex.source;
       this.charAoSource = aoTex.source;
-      console.info('[char-light] атласы Normal + AO загружены:', normalUrl, aoUrl);
+      console.warn('[char-light] атласы Normal + AO загружены:', normalUrl, aoUrl);
     } catch (error) {
       console.warn('[char-light] атласы normal/ao не найдены, персонаж без динамического света:', error);
       this.charNormalSource = null;
@@ -957,11 +950,7 @@ export class PixiRenderer {
 
   /** Создаёт персональный фильтр для игрока, подключённый к общим лампам сцены. */
   private ensurePlayerLightFilter(entry: PlayerSprite): void {
-    if (
-      entry.lightFilter !== null ||
-      !this.hasCharacterLighting() ||
-      this.sceneLightUniforms === null
-    ) {
+    if (entry.lightFilter !== null || !this.hasCharacterLighting() || this.sceneLightUniforms === null) {
       return;
     }
 
@@ -1057,7 +1046,7 @@ export class PixiRenderer {
       });
       this.roomUniforms = this.roomLightFilter.resources.roomUniforms as UniformGroup;
       room.filters = this.lightEnabled ? [this.roomLightFilter] : null;
-      console.info('[room-light] динамическое освещение комнаты активно');
+      console.warn('[room-light] динамическое освещение комнаты активно');
     } catch (error) {
       console.warn('[room-light] карты комнаты не найдены, оставлен запечённый фон:', error);
       this.roomLightFilter?.destroy();
@@ -1080,8 +1069,7 @@ export class PixiRenderer {
     bounds[1] = this.world.position.y + this.roomSprite.position.y * sy - h * 0.5;
     bounds[2] = w;
     bounds[3] = h;
-    this.roomUniforms.uniforms.uMaxHeightPx =
-      ROOM_MAX_HEIGHT_TILES * this.projection.config.elevationStep * sy;
+    this.roomUniforms.uniforms.uMaxHeightPx = ROOM_MAX_HEIGHT_TILES * this.projection.config.elevationStep * sy;
     this.roomUniforms.update();
   }
 

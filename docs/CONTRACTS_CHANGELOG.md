@@ -25,6 +25,38 @@
 
 ---
 
+## 1.1.0 — 2026-12-09 (Трек A / Шаг A1: FloorManifest, D302)
+
+### Added
+
+- `FloorManifestSchema` / `FloorManifest` — декларативный манифест этажа прототипа v1 (D302,
+  `docs/ARCHITECTURE.md` §1.5, `docs/SYSTEM_ARCHITECTURE.md` §4.5). Секции: `manifestVersion`,
+  `floorId`, `floorIndex`, `grid`, `bounds`, `cells`, `edges`, `portals`, `zones`, `spawnPoints`,
+  `anchors`, `tasks`, `lights` и **опциональная** `visuals` (ссылки на Albedo/Normal/Data и
+  калибровка проекции — данные Трека B).
+- `FloorTaskDefinitionSchema` / `FloorTaskDefinition` — строгий `discriminatedUnion` по закрытым
+  набору из 4 примитивов: `hold` (длительность), `pickup_insert` (якорь-источник, якорь-цель,
+  предмет), `keypad` (якорь и последовательность), `read` (якорь и ссылка на содержимое).
+  Общие поля: `taskId`, `title`, `anchorId`, `proximityRadius`, `availability`
+  (`requiresGeneratorPower`, `requiredItemId`, `requiredEventId`, `minFloorIndex`).
+- Схемы зон (`FloorZoneSchema`), якорей (`FloorAnchorSchema`), точек спавна (`FloorSpawnPointSchema`),
+  источников света (`FloorLightSchema`), сетки/границ (`FloorGridSchema`, `FloorBoundsSchema`).
+- `FLOOR_ANCHOR_KINDS` — закрытый перечень видов якорей приборов v1: `generator`, `info_terminal`,
+  `purifier`, `trash_bin`, `protocol_stand`, `airlock_door`, `evacuation_zone`, `task`.
+- `FLOOR_MANIFEST_VERSION = 1` — версия формата манифеста (не путать с `CONTRACTS_VERSION`).
+
+### Compatibility notes
+
+- Изменение **minor** (добавление новых схем); существующие публичные схемы не менялись.
+- `SpatialWorldPackSchema` и его фикстура **не изменены**; геометрические секции манифеста
+  (`cells`/`edges`/`portals`) принимают те же формы, что и World Pack (`blocksVision`,
+  `stateObjectId` сохранены), поэтому геометрию World Pack можно перенести в манифест без потери полей.
+- Все объекты манифеста — `strict`: неизвестные поля отклоняются.
+- Тематика этажа и количество задач не хардкодятся — только примитивы и абстрактные параметры.
+- Production durability guarantees HC-06…HC-10 этим версионированием не закрываются.
+
+---
+
 ## 1.0.0 — 2026-11-25 (P06 durable bridge corrections)
 
 ### Breaking

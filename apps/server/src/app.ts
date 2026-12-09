@@ -92,6 +92,19 @@ export async function buildApp({
     global: true,
     max: config.limits.httpRatePerIpPerMin,
     timeWindow: '1 minute',
+    // Бюджет API не расходуют:
+    //  - WS-upgrade `/ws` — у него собственные лимиты соединений (wsMaxConnectionsPerIp,
+    //    wsMaxConnectionsPerPlayer) и лимит ввода; считать его дважды нельзя;
+    //  - статика клиента (`/assets/…`, `/characters/…`, `/rooms/…`, favicon) — это
+    //    десятки запросов на одну загрузку страницы; при общем IP/NAT это ломало бы
+    //    обычный вход в игру, а API-бюджет статику не защищает.
+    allowList: (req) => {
+      const url = req.url ?? '';
+      if (url === '/ws' || url.startsWith('/ws?')) return true;
+      const path = url.split('?')[0] ?? '';
+      const lastSegment = path.slice(path.lastIndexOf('/') + 1);
+      return lastSegment.includes('.');
+    },
     // Заголовки x-ratelimit-* и Retry-After плагин добавляет сам.
     addHeadersOnExceeding: { 'x-ratelimit-limit': true, 'x-ratelimit-remaining': true, 'x-ratelimit-reset': true },
     errorResponseBuilder: (req, context) => ({
