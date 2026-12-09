@@ -51,15 +51,16 @@ Coding agent должен использовать следующие докум
 
 | Документ                    | Ответственность                                                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `GAME_DESIGN_V1.md`         | **Источник истины по геймдизайну прототипа v1**: роли, инвентарь, шприцы, приборы, саботаж, границы Post-v1                |
 | `SYSTEM_ARCHITECTURE.md`    | Верхнеуровневые границы, стек, слои, безопасность и архитектурные инварианты                                               |
 | `HOT_COLD_DESIGN.md`        | Симуляционный tick, владение состоянием, команды и события между HOT/COLD, prediction, interpolation, snapshots и recovery |
-| `WORLD_SIMULATION.md`       | Координаты, World Pack, геометрия, движение, коллизии, навигация, газ, свет, звук и пространственные взаимодействия        |
-| `DOLL_AI.md`                | Perception, Memory, Decision, Navigation, Action, тактические профили кукол и захват                                       |
-| `ANDREY_AI.md`              | Состояние Андрея, знания, убеждения, память, диалоги, LLM Gateway, бюджет и fallback                                       |
+| `WORLD_SIMULATION.md`       | Координаты, World Pack, геометрия, движение, коллизии, свет, звук, серверные механики v1 и `FloorTaskDefinition`           |
+| `DOLL_AI.md`                | **DEFERRED (post-v1)**: Perception, Memory, Decision, Navigation, Action, тактические профили кукол и захват               |
+| `ANDREY_AI.md`              | **DEFERRED (post-v1)**: состояние Андрея, знания, убеждения, память, диалоги, LLM Gateway, бюджет и fallback               |
 | `NETWORK_PROTOCOL.md`       | WebSocket envelope, сообщения, авторизация, Player/Observer/Developer projections, reconnect и resync                      |
-| `MATCH_LIFECYCLE.md`        | Комната, состав участников, Scenario Configuration, фазы, этажи, захват/оставление, финал и концовки                       |
-| `IMPLEMENTATION_ROADMAP.md` | Последовательность реализации, зависимости, гейты и критерии завершения                                                    |
-| `в общем2.txt` / «Цикл 48»  | Исходный игровой канон и сводка решений                                                                                    |
+| `MATCH_LIFECYCLE.md`        | Фазы цикла v1, шлюз, голосование, условия окончания, двухшаговый финал                                                     |
+| `IMPLEMENTATION_ROADMAP.md` | Последовательность реализации, два трека (A/B), зависимости, гейты и критерии завершения                                   |
+| `в общем2.txt` / «Цикл 48»  | Исходный игровой канон и сводка решений (**исторический** источник для разделов post-v1)                                   |
 
 Если файл в репозитории имеет другое имя или расположен в другом каталоге, агент должен сначала найти его и проверить содержимое. Нельзя создавать копию документа под вторым именем только ради совпадения с этой таблицей.
 
@@ -89,25 +90,25 @@ Coding agent должен использовать следующие докум
 
 ### Dual-Status Matrix (Actual State / Readiness)
 
-| Phase                      | Actual State                                                                                                                                                                                                                                                                                                                                                                                                              | Readiness                                            | Key Evidence                                                                                                                                                                                                                                                                                                                                    |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P00                        | **PARTIAL** — audit deliverables are complete, but the initial working-tree provenance was not captured and cannot be independently verified                                                                                                                                                                                                                                                                              | READY                                                | Git baseline, CI verified at audited SHA, docs validated, inventory complete, report delivered                                                                                                                                                                                                                                                  |
-| P01                        | **PARTIAL** — `DECISION_REGISTER.md` delivered and recounted: all 136 numbered IDs and 78 inline `ОТКРЫТО` items classified; 56 dedupe groups (3 DUPLICATE / 35 RELATED / 18 SINGLETON); slice load = 3 groups / 5 IDs before contract freeze + 23 provisional rows; awaiting owner review                                                                                                                                | READY (for owner review)                             | See `docs/implementation/DECISION_REGISTER.md`                                                                                                                                                                                                                                                                                                  |
-| P02                        | **PARTIAL (P02-A)** — common spatial contracts and IDs are implemented; the remaining P02 contract/migration/boundary scope is not claimed complete                                                                                                                                                                                                                                                                       | READY WITH PROVISIONAL DETAILS                       | `shared/contracts/src/transport/spatial.ts`, `shared/contracts/src/ids.ts`; spatial input/ACK contract tests in `tests/contract/hot-spatial.test.ts`                                                                                                                                                                                            |
-| P03                        | **PARTIAL** — spatial World Pack schema, loader, validator and test room are implemented; navigation, doll/client/environment layers and full P03 scope remain                                                                                                                                                                                                                                                            | READY WITH PROVISIONAL DETAILS                       | `shared/contracts/src/worldpack.ts`; `core/src/worldpack/`; `tests/fixtures/worldpack.v4.test.json`; `tests/unit/worldpack.test.ts`                                                                                                                                                                                                             |
-| P04                        | **DONE (prototype scope)** — isolated HOT runtime, two-player authoritative movement, swept-circle collision, input ACK and diagnostics are implemented                                                                                                                                                                                                                                                                   | READY WITH PROVISIONAL DETAILS                       | `core/src/hot/`; HOT unit/integration/contract tests; D296 in `docs/ARCHITECTURE.md`                                                                                                                                                                                                                                                            |
-| P05                        | **DONE (prototype scope)** — P05-A server slice (typed WS contracts, lifecycle/auth context, legacy Turn/GM removal, HOT wiring, role projections, keyframe/delta/resync, reconnect, backpressure) and P05-B client slice (v4 WSClient, GridProjection, PixiJS room render, prediction/reconciliation, remote interpolation, Svelte shell, Playwright E2E с RTT/jitter/loss) are implemented and verified on the P03 room | READY WITH PROVISIONAL DETAILS                       | `shared/contracts/src/transport/{realtime,scene}.ts`; `gateways/ws/src/`; `apps/server/src/hot-wiring.ts`; `client/src/game-world/`; `e2e/`; real-WS P03 integration + Playwright E2E; D296/D297 in `docs/ARCHITECTURE.md`                                                                                                                      |
-| P06                        | **DONE (prototype scope)** — SQLite-backed idempotency across processor restart, revisioned COLD journal, real HOT snapshot/runtime recovery, fault-injection windows, strict durable WS channel and COLD-backed reconnect keyframe are implemented and tested; production crash guarantees are not claimed                                                                                                               | READY (prototype) / BLOCKED BY DECISION (production) | Durability decisions HC-06–HC-10 open                                                                                                                                                                                                                                                                                                           |
-| P07                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY WITH PROVISIONAL DETAILS                       | Depends on P03–P06                                                                                                                                                                                                                                                                                                                              |
-| P08A (Doll Baseline)       | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY WITH PROVISIONAL DETAILS                       | Sensor model undecided (DOLL-OPEN-01–03)                                                                                                                                                                                                                                                                                                        |
-| P08B (Capture Integration) | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | **BLOCKED BY DECISION**                              | Requires P10 Captured/Stasis states                                                                                                                                                                                                                                                                                                             |
-| P09                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY WITH PROVISIONAL DETAILS                       | `chat`, `story`, `gm-audit` modules exist as bases                                                                                                                                                                                                                                                                                              |
-| P10                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | **BLOCKED BY DECISION**                              | Role distribution (7–10), progression rules ML-01–ML-20 open                                                                                                                                                                                                                                                                                    |
-| P11                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY (read-only) / BLOCKED BY DECISION (actions)    | `gm-audit` partial base                                                                                                                                                                                                                                                                                                                         |
-| P12                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY WITH PROVISIONAL DETAILS                       | Scripted fallback first; dialog rules open                                                                                                                                                                                                                                                                                                      |
-| P13                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | DEFERRED                                             | Requires P10/P12; ending conditions open                                                                                                                                                                                                                                                                                                        |
-| P14 (Parallel)             | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY WITH PROVISIONAL DETAILS                       | **Formal dependencies:** P03, P05, P07. P02 is a prerequisite for stabilizing the common contracts/schemas. **Start conditions:** (1) World Pack schema stabilized, (2) resource IDs/references defined, (3) client display interfaces stable, (4) production World Packs use server-authoritative geometry. Does NOT wait for P08/P10/P12/P13. |
-| P15                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | DEFERRED                                             | Requires all prior phases. First vertical slice = P03–P05.                                                                                                                                                                                                                                                                                      |
+| Phase                      | Actual State                                                                                                                                                                                                                                                                                                                                                                                                              | Readiness                                            | Key Evidence                                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P00                        | **PARTIAL** — audit deliverables are complete, but the initial working-tree provenance was not captured and cannot be independently verified                                                                                                                                                                                                                                                                              | READY                                                | Git baseline, CI verified at audited SHA, docs validated, inventory complete, report delivered                                                                                                                                                                       |
+| P01                        | **PARTIAL** — `DECISION_REGISTER.md` delivered and recounted: all 136 numbered IDs and 78 inline `ОТКРЫТО` items classified; 56 dedupe groups (3 DUPLICATE / 35 RELATED / 18 SINGLETON); slice load = 3 groups / 5 IDs before contract freeze + 23 provisional rows; awaiting owner review                                                                                                                                | READY (for owner review)                             | See `docs/implementation/DECISION_REGISTER.md`                                                                                                                                                                                                                       |
+| P02                        | **PARTIAL (P02-A)** — common spatial contracts and IDs are implemented; the remaining P02 contract/migration/boundary scope is not claimed complete                                                                                                                                                                                                                                                                       | READY WITH PROVISIONAL DETAILS                       | `shared/contracts/src/transport/spatial.ts`, `shared/contracts/src/ids.ts`; spatial input/ACK contract tests in `tests/contract/hot-spatial.test.ts`                                                                                                                 |
+| P03                        | **PARTIAL** — spatial World Pack schema, loader, validator and test room are implemented; navigation, doll/client/environment layers and full P03 scope remain                                                                                                                                                                                                                                                            | READY WITH PROVISIONAL DETAILS                       | `shared/contracts/src/worldpack.ts`; `core/src/worldpack/`; `tests/fixtures/worldpack.v4.test.json`; `tests/unit/worldpack.test.ts`                                                                                                                                  |
+| P04                        | **DONE (prototype scope)** — isolated HOT runtime, two-player authoritative movement, swept-circle collision, input ACK and diagnostics are implemented                                                                                                                                                                                                                                                                   | READY WITH PROVISIONAL DETAILS                       | `core/src/hot/`; HOT unit/integration/contract tests; D296 in `docs/ARCHITECTURE.md`                                                                                                                                                                                 |
+| P05                        | **DONE (prototype scope)** — P05-A server slice (typed WS contracts, lifecycle/auth context, legacy Turn/GM removal, HOT wiring, role projections, keyframe/delta/resync, reconnect, backpressure) and P05-B client slice (v4 WSClient, GridProjection, PixiJS room render, prediction/reconciliation, remote interpolation, Svelte shell, Playwright E2E с RTT/jitter/loss) are implemented and verified on the P03 room | READY WITH PROVISIONAL DETAILS                       | `shared/contracts/src/transport/{realtime,scene}.ts`; `gateways/ws/src/`; `apps/server/src/hot-wiring.ts`; `client/src/game-world/`; `e2e/`; real-WS P03 integration + Playwright E2E; D296/D297 in `docs/ARCHITECTURE.md`                                           |
+| P06                        | **DONE (prototype scope)** — SQLite-backed idempotency across processor restart, revisioned COLD journal, real HOT snapshot/runtime recovery, fault-injection windows, strict durable WS channel and COLD-backed reconnect keyframe are implemented and tested; production crash guarantees are not claimed                                                                                                               | READY (prototype) / BLOCKED BY DECISION (production) | Durability decisions HC-06–HC-10 open                                                                                                                                                                                                                                |
+| P07                        | **PARTIAL (v1 track A)** — v1 spatial mechanics are scoped in `WORLD_SIMULATION.md` §21 (generator, urn, informational terminal, protocol cards, `FloorTaskDefinition`, server perception flags); gas/filters, hideouts and doll navigation are **POST-V1 / OUT OF SCOPE**; implementation not started                                                                                                                    | READY (greybox)                                      | `docs/GAME_DESIGN_V1.md`; `docs/WORLD_SIMULATION.md` §21; `FloorManifest` (D302)                                                                                                                                                                                     |
+| P08A (Doll Baseline)       | **DEFERRED (post-v1)**                                                                                                                                                                                                                                                                                                                                                                                                    | POST-V1                                              | `docs/DOLL_AI.md` — DEFERRED banner; sensor model undecided (DOLL-OPEN-01–03)                                                                                                                                                                                        |
+| P08B (Capture Integration) | **DEFERRED (post-v1)**                                                                                                                                                                                                                                                                                                                                                                                                    | POST-V1 / BLOCKED BY DECISION                        | Requires P10 Captured/Stasis states                                                                                                                                                                                                                                  |
+| P09                        | **DEFERRED (post-v1)**                                                                                                                                                                                                                                                                                                                                                                                                    | POST-V1                                              | `chat`, `story`, `gm-audit` modules exist as bases; chat is out of v1 scope                                                                                                                                                                                          |
+| P10                        | **PARTIAL (v1 lifecycle)** — match lifecycle for v1 is defined (`lobby → floor_active → evacuation → airlock → postgame_guess → postgame_reveal`, `totalFloors: 3..5`, airock/evacuation timers, two-step finale); full match aggregate, lobby and progression systems remain open                                                                                                                                        | READY (v1 lifecycle) / BLOCKED BY DECISION (full)    | `docs/MATCH_LIFECYCLE.md`; role distribution (7–10) and progression rules ML-01–ML-20 open                                                                                                                                                                           |
+| P11                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY (read-only) / BLOCKED BY DECISION (actions)    | `gm-audit` partial base                                                                                                                                                                                                                                              |
+| P12                        | **DEFERRED (post-v1)**                                                                                                                                                                                                                                                                                                                                                                                                    | POST-V1                                              | `docs/ANDREY_AI.md` — DEFERRED banner; scripted fallback first                                                                                                                                                                                                       |
+| P13                        | **DEFERRED (post-v1)**                                                                                                                                                                                                                                                                                                                                                                                                    | DEFERRED                                             | Narrative reset/finale; requires P10/P12; ending conditions open                                                                                                                                                                                                     |
+| P14 (Parallel / Track B)   | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | READY WITH PROVISIONAL DETAILS                       | **Track B (author):** Blender graphics, floor themes and design, protocol-card and concrete task content — delivered **only** through `FloorManifest`; art never defines collision geometry. Formal dependencies: P03, P05, D302. Does NOT wait for P08/P10/P12/P13. |
+| P15                        | NOT STARTED                                                                                                                                                                                                                                                                                                                                                                                                               | DEFERRED                                             | Requires all prior phases. First vertical slice = P03–P05.                                                                                                                                                                                                           |
 
 ### CI Baseline (Verified at Audited SHA `eb15ccf` — CI #18, PR workflow head `eb15ccf` / merge `5d263f5`)
 
@@ -169,7 +170,9 @@ No `contract mismatch` failures identified.
 
 ## 1.1. Продуктовая цель
 
-Браузерная multiplayer-игра на 6–10 игроков с партией ориентировочно 4–5 часов, непрерывным перемещением в наклонной 2D-сцене, социальными и дедуктивными системами, выживанием, крафтом, тактическими куклами, Андреем и финалом на Э7.
+Браузерная multiplayer-игра на 6+ игроков с непрерывным перемещением в наклонной 2D-сцене, социальными и дедуктивными системами и выживанием.
+
+**Прототип v1 (декабрь 2026)** конкретизирует цель: социальная дедукция вокруг шприцев, ролей с асимметричной амнезией, безличных улик терминала и приватных сведений. Геймдизайн — `GAME_DESIGN_V1.md`, цикл — `MATCH_LIFECYCLE.md`. Целевой объём v1 — 5 этажей (`totalFloors: 3..5`), шлюз с голосованием и двухшаговый финал; крафт, тактические куклы, Андрей и финал на Э7 — **POST-V1 / OUT OF SCOPE** (§5.3).
 
 Обычная партия должна полностью работать без человеческого GM и без доступности LLM. Необязательный Observer («Бог») не занимает слот игрока, видит всё скрытое игровое состояние и может иметь отдельно выданные полномочия вмешательства.
 
@@ -184,8 +187,9 @@ No `contract mismatch` failures identified.
 - Art pipeline: Blender → рендер ресурсов → единая палитра/пикселизация → PixiJS.
 - Server simulation: HOT, фиксированный шаг 20 Гц на старте.
 - Discrete game state: COLD, контролируемые mutations через существующие application/domain boundaries и `StateService`.
-- Doll AI: детерминированные алгоритмы, не LLM.
-- Andrew: сценарно ограниченный LLM-assisted персонаж с полноценным fallback.
+- Floor content: декларативный `FloorManifest` (D302) как граница между Треком A и Треком B.
+- Doll AI (**post-v1**): детерминированные алгоритмы, не LLM.
+- Andrew (**post-v1**): сценарно ограниченный LLM-assisted персонаж с полноценным fallback.
 
 Этот список описывает целевое состояние, а не гарантирует, что перечисленные компоненты уже присутствуют в коде.
 
@@ -195,17 +199,19 @@ No `contract mismatch` failures identified.
 2. Клиент отправляет намерения/команды, но не устанавливает окончательное состояние мира.
 3. Частота HOT 20 Гц не равна частоте рендеринга браузера. Клиент отображает сцену независимо, с prediction/interpolation.
 4. HOT не вызывает LLM, HTTP-провайдеров и синхронную запись в БД на каждом тике.
-5. COLD отвечает за значимые дискретные изменения, владение предметами, роли, заражение, крафт, улики, историю и progression.
+5. COLD отвечает за значимые дискретные изменения, владение предметами, роли, заражение, симптомы, задачи этажа, улики, историю и progression (крафт — вне объёма v1).
 6. У каждого изменяемого факта один владелец истины.
 7. PlayerProjection не содержит скрытые роли, заражение и другие секреты.
 8. ObserverProjection видит все скрытые игровые факты, но не должна включать инфраструктурные секреты, API keys или JWT.
 9. Право Observer на просмотр отделено от права God Actions; вмешательства проходят через явные команды и audit trail.
-10. Куклы используют алгоритмическое поведение и не обладают всеведением.
-11. LLM Андрея не устанавливает канонические факты, не определяет концовки и не управляет HOT.
+10. Куклы используют алгоритмическое поведение и не обладают всеведением (**post-v1**).
+11. LLM Андрея не устанавливает канонические факты, не определяет концовки и не управляет HOT (**post-v1**).
 12. Недоступность LLM/media provider не должна блокировать основную партию.
 13. Crash recovery не равен сюжетной перемотке «Забвение».
 14. Открытые игровые правила не превращаются в неявные default constants.
 15. Модульный монолит сохраняется, пока измеримая необходимость не обоснует разделение на сервисы.
+16. **Ни один прибор v1 не даёт стопроцентного вывода «кто виноват»:** только безличные факты или приватные сведения (`GAME_DESIGN_V1.md` §1).
+17. **Серверная логика v1 не зависит от художественных ассетов:** механики проверяются на абстрактной greybox-карте, контент приходит через `FloorManifest`.
 
 ---
 
@@ -271,24 +277,26 @@ No `contract mismatch` failures identified.
 
 Таблица задаёт рекомендуемый порядок, а не календарный график. Сроки не указываются: они зависят от фактического состояния кода, найденных зависимостей и результатов прототипов.
 
-| ID  | Этап                                      | Главный результат                                                  | Зависимости                  | Начальный статус                                                  |
-| --- | ----------------------------------------- | ------------------------------------------------------------------ | ---------------------------- | ----------------------------------------------------------------- |
-| P00 | Инвентаризация и baseline                 | Проверенная карта текущего репозитория без функциональной миграции | Нет                          | READY                                                             |
-| P01 | Решения и ADR register                    | Реестр блокирующих вопросов и утверждённых временных границ        | P00                          | READY WITH PROVISIONAL DETAILS                                    |
-| P02 | Контракты и архитектурные основы          | Единый Zod/WS catalog и безопасные application boundaries          | P00–P01                      | READY WITH PROVISIONAL DETAILS                                    |
-| P03 | World Pack и координаты                   | Загружаемая/валидируемая тестовая карта                            | P02                          | READY WITH PROVISIONAL DETAILS                                    |
-| P04 | Минимальный HOT movement                  | Серверное авторитетное перемещение и коллизии                      | P03                          | READY WITH PROVISIONAL DETAILS                                    |
-| P05 | Network replication + realtime client     | Prediction, reconciliation, interpolation, PixiJS vertical slice   | P02, P04                     | READY WITH PROVISIONAL DETAILS                                    |
-| P06 | HOT/COLD bridge и recovery                | Надёжные дискретные события и проверенное восстановление           | P02, P04                     | BLOCKED BY DECISION для persistence guarantees; прототип допустим |
-| P07 | Environment и базовые взаимодействия      | Свет, двери, укрытия, газ/фильтры, стимулы и proximity             | P03–P06                      | Часть READY, часть BLOCKED BY DECISION                            |
-| P08 | Doll AI baseline                          | Патруль, восприятие, память, поиск, преследование и захват         | P03–P07                      | BLOCKED BY DECISION для полной сенсорики/захвата                  |
-| P09 | COLD gameplay domains                     | Инвентарь, ресурсы, крафт, предметы, evidence, social/sabotage     | P02, P06, P07                | READY WITH PROVISIONAL DETAILS; нужны доменные спецификации       |
-| P10 | Match lifecycle                           | Lobby, seed/roles, пролог, этажи, фазы, participant states         | P02, P06, P09                | BLOCKED BY DECISION для ряда правил на 7–10 игроков и progression |
-| P11 | Observer и Developer tooling              | Полная Observer view, debug projections, отдельные God Actions     | P02, P05, P06, P10           | Read-only часть READY; actions BLOCKED BY DECISION                |
-| P12 | Андрей без LLM и с LLM                    | Scripted lifecycle, memory/beliefs, provider, budget/fallback      | P02, P06, P09, P10           | READY WITH PROVISIONAL DETAILS; открыты диалоговые правила        |
-| P13 | Finale, endings и cycle reset             | Детерминированный Ending Resolver и сюжетная перемотка             | P06, P09, P10, P12           | BLOCKED BY DECISION                                               |
-| P14 | Art/content pipeline и полные World Packs | Производственный pipeline Blender/World Pack/scene assets          | P03, P05, P07                | READY WITH PROVISIONAL DETAILS                                    |
-| P15 | Интеграция, нагрузка и release readiness  | Проверенный вертикальный срез и затем playable alpha               | P00–P14 в необходимом объёме | DEFERRED до готовности функций                                    |
+| ID      | Этап                                      | Главный результат                                                  | Зависимости                  | Начальный статус                                                  |
+| ------- | ----------------------------------------- | ------------------------------------------------------------------ | ---------------------------- | ----------------------------------------------------------------- |
+| P00     | Инвентаризация и baseline                 | Проверенная карта текущего репозитория без функциональной миграции | Нет                          | READY                                                             |
+| P01     | Решения и ADR register                    | Реестр блокирующих вопросов и утверждённых временных границ        | P00                          | READY WITH PROVISIONAL DETAILS                                    |
+| P02     | Контракты и архитектурные основы          | Единый Zod/WS catalog и безопасные application boundaries          | P00–P01                      | READY WITH PROVISIONAL DETAILS                                    |
+| P03     | World Pack и координаты                   | Загружаемая/валидируемая тестовая карта                            | P02                          | READY WITH PROVISIONAL DETAILS                                    |
+| P04     | Минимальный HOT movement                  | Серверное авторитетное перемещение и коллизии                      | P03                          | READY WITH PROVISIONAL DETAILS                                    |
+| P05     | Network replication + realtime client     | Prediction, reconciliation, interpolation, PixiJS vertical slice   | P02, P04                     | READY WITH PROVISIONAL DETAILS                                    |
+| P06     | HOT/COLD bridge и recovery                | Надёжные дискретные события и проверенное восстановление           | P02, P04                     | BLOCKED BY DECISION для persistence guarantees; прототип допустим |
+| P07     | Environment и базовые взаимодействия      | Свет, двери, укрытия, газ/фильтры, стимулы и proximity             | P03–P06                      | Часть READY, часть BLOCKED BY DECISION                            |
+| A-track | Серверные механики v1 (Трек A)            | Контракты v1, машина состояний матча, механики v1, HUD на greybox  | P02–P06                      | READY (см. §5.1)                                                  |
+| B-track | Графика и наполнение этажей (Трек B)      | Blender-слои, темы этажей, карточки и конфиг задач                 | P03, P05, D302               | READY (см. §5.2)                                                  |
+| P08     | Doll AI baseline                          | Патруль, восприятие, память, поиск, преследование и захват         | P03–P07                      | BLOCKED BY DECISION для полной сенсорики/захвата                  |
+| P09     | COLD gameplay domains                     | Инвентарь, ресурсы, крафт, предметы, evidence, social/sabotage     | P02, P06, P07                | READY WITH PROVISIONAL DETAILS; нужны доменные спецификации       |
+| P10     | Match lifecycle                           | Lobby, seed/roles, пролог, этажи, фазы, participant states         | P02, P06, P09                | BLOCKED BY DECISION для ряда правил на 7–10 игроков и progression |
+| P11     | Observer и Developer tooling              | Полная Observer view, debug projections, отдельные God Actions     | P02, P05, P06, P10           | Read-only часть READY; actions BLOCKED BY DECISION                |
+| P12     | Андрей без LLM и с LLM                    | Scripted lifecycle, memory/beliefs, provider, budget/fallback      | P02, P06, P09, P10           | READY WITH PROVISIONAL DETAILS; открыты диалоговые правила        |
+| P13     | Finale, endings и cycle reset             | Детерминированный Ending Resolver и сюжетная перемотка             | P06, P09, P10, P12           | BLOCKED BY DECISION                                               |
+| P14     | Art/content pipeline и полные World Packs | Производственный pipeline Blender/World Pack/scene assets          | P03, P05, P07                | READY WITH PROVISIONAL DETAILS                                    |
+| P15     | Интеграция, нагрузка и release readiness  | Проверенный вертикальный срез и затем playable alpha               | P00–P14 в необходимом объёме | DEFERRED до готовности функций                                    |
 
 ---
 
@@ -631,7 +639,7 @@ No `contract mismatch` failures identified.
 - Укрытие не является абсолютной неуязвимостью.
 - Глобальная шкала шума не вводится.
 - Визуальный свет и gameplay illumination согласованы, но вычисляются разными подсистемами.
-- Газ не моделируется как particles/falling-sand.
+- Газ не моделируется как particles/falling-sand (**газ и фильтры — вне объёма v1**).
 
 ### Блокирующие вопросы
 
@@ -641,19 +649,28 @@ No `contract mismatch` failures identified.
 
 - door open/close changes collision/navigation revision once;
 - light state and gameplay illumination query;
-- hideout capacity/occupancy and enter/exit;
 - proximity hysteresis/no repeated enter events;
-- gas lookup and filter depletion event exactly once;
+- **v1:** `hold`-прогресс, предметы и передача, заражение/очистка, урна, генератор, информационный терминал, личные карточки, саботаж и Fake Task — на greybox-карте;
+- **v1:** приватность — результат проверки, скрытый слот и флаги искажений не попадают в чужие проекции;
+- **v1:** журнал терминала и счётчики силуэтов безличны (газ/фильтры — вне объёма v1);
 - stimulus locality, occlusion and expiry once agreed;
 - simultaneous interaction/capture race scenarios once priority is decided.
 
 ### Критерии завершения
 
-Тестовая карта поддерживает двери, переключатель света, укрытие и выбранные environment queries. Все действия проходят server validation, state ownership и event semantics соблюдены.
+Тестовая карта поддерживает двери, переключатель света и выбранные environment queries. Все действия
+проходят server validation, state ownership и event semantics соблюдены. **Для прототипа v1:** сервер
+реализует механики v1 на **greybox-карте** через `FloorManifest` и 4 примитива, а художественные
+ассеты не влияют на результат действий (D302).
 
 ---
 
 ## P08. Doll AI baseline и вертикальный срез захвата
+
+> **Статус для прототипа v1: DEFERRED (Post-v1 / Out of Scope).** Куклы, захват и pathfinding для
+> автономных агентов **не реализуются** в v1 (`docs/GAME_DESIGN_V1.md` §11,
+> `docs/MATCH_LIFECYCLE.md` §12, `docs/DOLL_AI.md` — DEFERRED). Этап сохраняется как target vision
+> и будет пересмотрен после проверки базового цикла социальной дедукции.
 
 **Статус:** BLOCKED BY DECISION для полной сенсорики и захвата; прототип patrol допустим.  
 **Зависимости:** P03–P07 и базовые participant states из P10 (можно временно использовать test harness).
@@ -703,6 +720,11 @@ No `contract mismatch` failures identified.
 
 ## P09. COLD gameplay domains
 
+> **Статус для прототипа v1: DEFERRED (Post-v1 / Out of Scope)** для крафта и расширенных доменов.
+> **В объёме v1** (Трек A, подэтапы A2–A3) реализуются только домены, перечисленные в
+> `docs/GAME_DESIGN_V1.md`: роли, инвентарь, шприцы и нейтрализатор, урна, генератор, информационный
+> терминал, личные карточки и задачи этажа. Крафт, расширенный пул ролей и вторая PvE-фаза — вне v1.
+
 **Статус:** READY WITH PROVISIONAL DETAILS; детальная реализация требует отдельных доменных спецификаций.  
 **Зависимости:** P02, P06, P07.
 
@@ -748,6 +770,12 @@ No `contract mismatch` failures identified.
 ---
 
 ## P10. Match aggregate, lobby и progression
+
+> **Статус для прототипа v1: PARTIAL (v1 lifecycle).** Машина состояний фаз матча v1 определена в
+> `docs/MATCH_LIFECYCLE.md` (`lobby → floor_active → evacuation → airlock → postgame_guess →
+postgame_reveal`, `totalFloors: 3..5`, таймеры шлюза и эвакуации, двухшаговый финал) и реализуется
+> в Треке A (подэтап A2). Полный match aggregate, lobby-механики, progression-правила и роли для
+> 7–10 игроков остаются **BLOCKED BY DECISION**.
 
 **Статус:** BLOCKED BY DECISION для полной реализации; базовый aggregate/state machine можно проектировать.  
 **Зависимости:** P02, P06, P09; World Pack loader из P03.
@@ -833,6 +861,10 @@ Observer видит скрытую игровую картину, Player не п
 
 ## P12. Андрей: сначала scripted core, затем LLM
 
+> **Статус для прототипа v1: DEFERRED (Post-v1 / Out of Scope).** Андрей, LLM-сервис и
+> belief/relationship-память **не реализуются** в v1 (`docs/GAME_DESIGN_V1.md` §11,
+> `docs/ANDREY_AI.md` — DEFERRED). Базовый цикл v1 обязан проходить без LLM.
+
 **Статус:** READY WITH PROVISIONAL DETAILS; часть dialog/privacy rules открыта.  
 **Зависимости:** P02, P06, базовые COLD/Match state из P09–P10.
 
@@ -863,6 +895,11 @@ Observer видит скрытую игровую картину, Player не п
 ---
 
 ## P13. Finale, Ending Resolver и narrative reset
+
+> **Статус для прототипа v1: DEFERRED (Post-v1 / Out of Scope).** Narrative reset, множественные
+> концовки и Ending Resolver **не реализуются** в v1. Финал v1 — двухшаговый и без таймера:
+> `postgame_guess` (догадки при скрытых ролях) → `postgame_reveal` (раскрытие ролей + хронология
+> 4–6 событий) — см. `docs/MATCH_LIFECYCLE.md` §10.
 
 **Статус:** BLOCKED BY DECISION.  
 **Зависимости:** P06, P09, P10, P12.
@@ -954,18 +991,82 @@ Observer видит скрытую игровую картину, Player не п
 
 ---
 
-# 5. Потоки, которые можно вести параллельно
+# 5. Два параллельных трека дальнейшей разработки (прототип v1)
+
+**СОГЛАСОВАНО (декабрь 2026).** После завершения P00–P06 дальнейшая работа по прототипу v1
+разделяется на **два параллельных трека**. Граница между ними — декларативный `FloorManifest`
+(D302 в `docs/ARCHITECTURE.md`, §4.5 в `docs/SYSTEM_ARCHITECTURE.md`).
+
+## 5.1. Трек A — серверные механики (агент)
+
+Владелец: server-side разработчик (агент).
+
+| Подэтап | Содержание                                                                                                                                                                | Выход                                        |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| A1      | Контракты v1 в `@mnemosin/contracts`: `FloorManifest`, `FloorTaskDefinition`, 4 примитива, роли, инвентарь, шприц, приборы, флаги искажений                               | strict Zod-схемы + contract tests            |
+| A2      | Серверная машина состояний матча v1: фазы `lobby → floor_active → evacuation → airlock → postgame_guess → postgame_reveal`, таймеры, шлюз, голосование, условия окончания | COLD use cases с идемпотентностью и журналом |
+| A3      | Механики v1: инвентарь, передача предметов, заражение/симптомы, очистка, урна, генератор, информационный терминал, личные карточки, саботаж, Fake Task                    | серверные правила + unit/integration тесты   |
+| A4      | Проекции и приватность: Player/Observer DTO без ролей, заражения, скрытых слотов и приватных улик                                                                         | privacy-тесты на реальном JSON               |
+| A5      | Сетевой слой v1: сообщения `hold`, предметов, сканирования, терминала, голосования, догадок и хронологии (§8 `NETWORK_PROTOCOL.md`)                                       | WS-контракты + real-WS integration           |
+| A6      | Минимальный HUD клиента на **greybox-карте**: инвентарь, прогресс удержания, терминал, приватные уведомления                                                              | браузерная проверка механик v1               |
+
+**Правила Трека A:**
+
+- не зависеть от художественных ассетов; механики проверяются на абстрактной greybox-карте;
+- не хардкодить тематические задания — только примитивы и конфиг;
+- геймдизайн берётся из `docs/GAME_DESIGN_V1.md`, цикл — из `docs/MATCH_LIFECYCLE.md`;
+- не реализовывать Post-v1 системы (§5.3).
+
+## 5.2. Трек B — графика и наполнение этажей (автор)
+
+Владелец: контент-автор (внешний/параллельный поток).
+
+| Подэтап | Содержание                                                                                     | Выход                             |
+| ------- | ---------------------------------------------------------------------------------------------- | --------------------------------- |
+| B1      | Графика этажей в Blender: baked room и/или tile-based 3/4 oblique area, палитра, nearest/point | Albedo + Normal + Data слои       |
+| B2      | Тематика и дизайн этажей (например, 1-й этаж — приёмная/регистратура)                          | `FloorManifest` для каждого этажа |
+| B3      | Наполнение карточек и конкретных задач из 4 примитивов (без новых примитивов)                  | конфиг задач этажа                |
+| B4      | Визуальные проверки: соответствие серверной геометрии, силуэты в темноте, читаемость терминала | визуальный acceptance checklist   |
+
+**Правила Трека B:**
+
+- поставлять контент **только** через `FloorManifest` и конфиг задач;
+- арт **не задаёт** collision geometry, зоны, якоря и условия задач;
+- новый примитив — невозможен: набор закрыт (`hold`, `pickup_insert`, `keypad`, `read`);
+- замена арта не должна требовать изменения серверного кода и контрактов.
+
+## 5.3. Post-v1 / Out of Scope (объявлено вне объёма прототипа v1)
+
+| Система                                               | Источник (target vision сохранён)   | Статус                            |
+| ----------------------------------------------------- | ----------------------------------- | --------------------------------- |
+| Куклы, захват, Детская/Стазис                         | `docs/DOLL_AI.md`                   | **POST-V1 / DEFERRED**            |
+| Андрей, LLM-сервис, belief/relationship-память        | `docs/ANDREY_AI.md`                 | **POST-V1 / DEFERRED**            |
+| Призраки                                              | —                                   | **OUT OF SCOPE**                  |
+| Откат времени / воскрешение / narrative reset         | `docs/MATCH_LIFECYCLE.md` §12       | **OUT OF SCOPE**                  |
+| Фоновый газ и фильтры масок                           | `docs/WORLD_SIMULATION.md` §8       | **OUT OF SCOPE**                  |
+| Укрытия и pathfinding для автономных агентов          | `docs/WORLD_SIMULATION.md` §12, §7  | **OUT OF SCOPE**                  |
+| Обмороки и перенос тел                                | —                                   | **OUT OF SCOPE**                  |
+| Верстак крафта и рецепты                              | `docs/REUSE_AUDIT_v4.md` (пример)   | **OUT OF SCOPE**                  |
+| Вторая PvE-фаза после победы над предателями          | —                                   | **OUT OF SCOPE**                  |
+| Генерация изображений локальным ИИ в реальном времени | `docs/SYSTEM_ARCHITECTURE.md` §10.5 | **OUT OF SCOPE**                  |
+| Расширенный пул ролей (Техник, Медик, Провокатор/Шут) | —                                   | **OUT OF SCOPE**                  |
+| «Проявитель» (сканер-определитель роли)               | исторические `MATCH_LIFECYCLE.md`   | заменён информационным терминалом |
+
+> **Опубликованные контракты не удаляются.** Перенос gameplay в Post-v1 не означает удаления
+> `prototype.item.acquired`, `prototype.filter.depleted`, `prototype.capture.recorded` из
+> `@mnemosin/contracts`; изменение публичных схем — отдельная задача со своим changelog.
+
+## 5.4. Прежние параллельные потоки
 
 Параллельная работа разрешается только при стабильных интерфейсах и отсутствии одновременного редактирования общих contracts.
 
-| Поток                                     | Может идти параллельно с | Условие                                                                             |
-| ----------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------- |
-| Арт-производство и подготовка ассетов     | P03–P13                  | Asset IDs и World Pack references согласованы; art не задаёт collision geometry     |
-| Svelte UI shell и интерфейсные макеты     | P03–P10                  | Не содержит самостоятельно реализованных игровых правил                             |
-| Domain specs для crafting/evidence/social | P03–P08                  | Сначала спецификация и решения; не менять общие контракты без согласования          |
-| Андрей scripted dialogue fixtures         | P03–P10                  | Использует server-owned state contracts; не зависит от LLM                          |
-| Нагрузочные harnesses                     | P04–P15                  | Измеряют реальные интерфейсы; не меняют production behavior                         |
-| Observer read-only UI                     | P05–P11                  | Использует отдельную ObserverProjection; не получает секреты через PlayerProjection |
+| Поток                                 | Может идти параллельно с | Условие                                                                                          |
+| ------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
+| Трек B (арт и наполнение)             | Трек A                   | Asset IDs, `FloorManifest` и World Pack references согласованы; art не задаёт collision geometry |
+| Svelte UI shell и интерфейсные макеты | Трек A                   | Не содержит самостоятельно реализованных игровых правил                                          |
+| Domain specs для evidence/social      | Трек A                   | Сначала спецификация и решения; не менять общие контракты без согласования                       |
+| Нагрузочные harnesses                 | Трек A                   | Измеряют реальные интерфейсы; не меняют production behavior                                      |
+| Observer read-only UI                 | Трек A (post-v1)         | Использует отдельную ObserverProjection; не получает секреты через PlayerProjection              |
 
 Не вести параллельно несколько реализаций `shared/contracts`, World Pack schema, event envelope или Match state machine.
 
@@ -1235,7 +1336,11 @@ Observer видит скрытую игровую картину, Player не п
 6. **P05 — Network + Pixi realtime vertical slice**. Проверить реальную плавность 20 Hz.
 7. **P06 — HOT/COLD bridge/recovery**. Закрыть durability design до production gameplay.
 
-Далее продолжать по таблице P07–P15. Этапы можно частично переставлять только после явной проверки зависимостей и без обхода блокирующих решений.
+Далее работа разделяется на два параллельных трека (§5): **Трек A** (агент — контракты v1, серверная
+машина состояний, механики v1, минимальный HUD на greybox-карте) и **Трек B** (автор — Blender-графика,
+тематика этажей, карточки и конфиг задач). Этапы P07–P15 остаются в реестре, но P08/P09/P12/P13
+переведены в **Post-v1 / Out of Scope** для прототипа v1. Этапы можно частично переставлять только
+после явной проверки зависимостей и без обхода блокирующих решений.
 
 ---
 
@@ -1254,6 +1359,8 @@ Observer видит скрытую игровую картину, Player не п
 | Observer accidentally exposes Developer secrets          | Утечка credentials/diagnostics                        | Раздельные permissions/projections, security tests                                                            |
 | Неопределённые 7–10 player rules                         | Некорректные партии на отдельных размерах             | Не включать непроверенные composition profiles                                                                |
 | Художественная сцена не совпадает с серверной геометрией | Игроки кликают/двигаются по неверным областям         | World Pack geometry as authority, projection calibration, visual acceptance tests                             |
+| Треки A и B расходятся по семантике механик              | Разные правила в сервере и в контенте                 | Единый геймдизайн (`GAME_DESIGN_V1.md`), `FloorManifest` как единственная граница, закрытый набор примитивов  |
+| Арт автора тянет за собой серверные изменения            | Простой визуальной правки превращается в рефакторинг  | Сервер читает только геометрию/зоны/якоря/задачи манифеста; `visuals` опциональны для сервера                 |
 | Перегрузка scope coding agent                            | Частично реализованные модули и отсутствие интеграции | Один этап за запуск, Definition of Done, отчёт                                                                |
 
 ---
