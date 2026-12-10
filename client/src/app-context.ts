@@ -10,6 +10,7 @@ import { WSClient, IDLE_SNAPSHOT, type ConnectionSnapshot } from './net/ws-clien
 import { GameWorld } from './game-world/GameWorld.js';
 import { GridProjection } from './game-world/projection/GridProjection.js';
 import { PixiRenderer } from './game-world/pixi/PixiRenderer.js';
+import { loadFloorVisuals } from './game-world/room/floor-visuals.js';
 import { parseNetworkProfile } from './game-world/net/profile.js';
 import { connectionStore } from './stores/connection.js';
 import { gameStore, EMPTY_GAME_HUD } from './stores/game.js';
@@ -36,6 +37,8 @@ export function startGame(options: StartGameOptions): () => void {
   });
   client = ws;
   // PROTOTYPE-ONLY: параметры клиентской проекции зеркалят серверный HOT config.
+  // Калибровка под конкретный этаж (пиксель-в-пиксель с Blender) приходит из
+  // `visuals.projection` статического манифеста и применяется рендером.
   const projection = new GridProjection({
     tileWidth: 64,
     tileDepth: 40,
@@ -43,18 +46,23 @@ export function startGame(options: StartGameOptions): () => void {
     originY: 0,
     elevationStep: 48,
   });
-  const gameWorld = new GameWorld({ ws, parent: options.parent, renderer: new PixiRenderer(projection) });
+  const renderer = new PixiRenderer(projection);
+  const gameWorld = new GameWorld({ ws, parent: options.parent, renderer });
   world = gameWorld;
   // §4.2 шаг 7: handlers регистрируются ДО connect — иначе первый
   // `scene:keyframe` (сервер шлёт его сразу на `connection:client-ready`)
   // пришёл бы в пустую подписку и потерялся.
   gameWorld.attach();
-  ws.connect();
-  void gameWorld
-    .start()
-    .catch((cause: unknown) =>
-      console.error('game world start failed', cause instanceof Error ? cause.message : cause),
-    );
+  // Визуальные данные этажа грузятся ДО connect: игрок появляется уже на
+  // откалиброванной сцене, а не «прыгает» после загрузки текстур.
+  void (async () => {
+    const visuals = await loadFloorVisuals(window.fetch.bind(window));
+    await renderer.setFloorVisuals(visuals);
+    await gameWorld.start();
+    ws.connect();
+  })().catch((cause: unknown) =>
+    console.error('game world start failed', cause instanceof Error ? cause.message : cause),
+  );
 
   return () => teardownGame();
 }

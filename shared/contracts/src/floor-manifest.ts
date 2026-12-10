@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { FloorId, ObjectId } from './ids.js';
+import { ObjectId } from './ids.js';
 import { GridCellSchema } from './transport/spatial.js';
 
 /**
@@ -200,11 +200,17 @@ export const FloorEdgeSchema = z
   .strict();
 export type FloorEdge = z.infer<typeof FloorEdgeSchema>;
 
-/** Дверь/проход этажа (форма совместима с `WorldPackPortalSchema`). */
+/**
+ * Дверь или проход этажа (форма совместима с `WorldPackPortalSchema`).
+ *
+ * `airlock` — содержательный вид двери из Blender-экспорта: по геометрии это
+ * обычная дверь, но серверный адаптер приводит её к `door` (набор World Pack
+ * не меняется).
+ */
 export const FloorPortalSchema = z
   .object({
     portalId: z.string().min(1).max(60),
-    kind: z.enum(['door', 'passage']),
+    kind: z.enum(['door', 'passage', 'airlock']),
     cells: z.tuple([GridCellSchema, GridCellSchema]),
     /** Ссылка на объект, представляющий дверь/механизм (как в World Pack). */
     stateObjectId: ObjectId.optional(),
@@ -290,6 +296,47 @@ export const FloorLightSchema = z
 export type FloorLight = z.infer<typeof FloorLightSchema>;
 
 /**
+ * Прямоугольник триггера прозрачности южной стены (мировые клетки).
+ *
+ * Полупроволочная конвенция: точка внутри, если
+ * `minX <= worldX < maxX && minY <= worldY < maxY` (G2, без квантизации).
+ */
+export const FloorOcclusionRectSchema = z
+  .object({
+    minX: z.number().finite(),
+    minY: z.number().finite(),
+    maxX: z.number().finite(),
+    maxY: z.number().finite(),
+  })
+  .strict();
+export type FloorOcclusionRect = z.infer<typeof FloorOcclusionRectSchema>;
+
+/**
+ * Южная стена комнаты с прозрачностью при входе игрока внутрь комнаты.
+ *
+ * Данные Трека B (визуальные): сервер их не читает, но контракт хранит их
+ * рядом с остальными визуальными слоями, чтобы конфиг можно было держать
+ * и внутри `visuals`, и отдельным файлом.
+ */
+export const FloorOcclusionWallSchema = z
+  .object({
+    /** Номер комнаты по планировке этажа. */
+    roomNum: z.number().int().positive(),
+    /** Идентификатор комнаты (латиница, как в Blender-экспорте). */
+    roomId: z.string().min(1).max(60),
+    /** Имя объекта стены в сцене Blender. */
+    wallObject: z.string().min(1).max(120),
+    /** Путь к текстуре стены относительно корня клиента. */
+    texture: z.string().min(1).max(200),
+    /** Зоны, в которых стена становится прозрачной. */
+    triggerRects: z.array(FloorOcclusionRectSchema).min(1),
+    /** Значение alpha при полной прозрачности (0..1). */
+    fadeAlpha: z.number().finite().min(0).max(1),
+  })
+  .strict();
+export type FloorOcclusionWall = z.infer<typeof FloorOcclusionWallSchema>;
+
+/**
  * Визуальные слои и калибровка проекции — **данные Трека B**.
  * Секция опциональна: сервер её не читает и не требует.
  */
@@ -298,6 +345,8 @@ export const FloorVisualsSchema = z
     albedo: z.string().min(1).max(200).optional(),
     normal: z.string().min(1).max(200).optional(),
     data: z.string().min(1).max(200).optional(),
+    /** Южные стены с прозрачностью (клиентский слой поверх игроков). */
+    occlusionWalls: z.array(FloorOcclusionWallSchema).optional(),
     /** Калибровка клиентской проекции (3/4 oblique, WS-19). */
     projection: z
       .object({
@@ -314,6 +363,17 @@ export const FloorVisualsSchema = z
 export type FloorVisuals = z.infer<typeof FloorVisualsSchema>;
 
 /**
+ * Идентификатор этажа в манифесте — **контентный слаг** (например
+ * `floor-1-reception`), а не runtime-`FloorId` (UUID).
+ *
+ * Причина: манифест пишет автор этажа (Трек B) и переносится из Blender без
+ * пост-обработки. Runtime-идентификаторы (`worldId`/`floorId`/`worldSpaceId`
+ * в World Pack) выводит серверная обвязка детерминированно из слага.
+ */
+export const FloorManifestSlugSchema = z.string().min(1).max(60);
+export type FloorManifestSlug = z.infer<typeof FloorManifestSlugSchema>;
+
+/**
  * Манифест этажа прототипа v1.
  *
  * Обратная совместимость: геометрические секции (`bounds`, `cells`, `edges`,
@@ -324,7 +384,7 @@ export const FloorManifestSchema = z
   .object({
     /** Версия формата манифеста. */
     manifestVersion: z.literal(FLOOR_MANIFEST_VERSION),
-    floorId: FloorId,
+    floorId: FloorManifestSlugSchema,
     /** Порядковый номер этажа в матче (1..totalFloors). */
     floorIndex: z.number().int().positive(),
     grid: FloorGridSchema,
@@ -335,7 +395,12 @@ export const FloorManifestSchema = z
     zones: z.array(FloorZoneSchema).min(1),
     spawnPoints: z.array(FloorSpawnPointSchema).min(1),
     anchors: z.array(FloorAnchorSchema).min(1),
-    tasks: z.array(FloorTaskDefinitionSchema).min(1),
+    /**
+     * Задачи этажа. Список может быть пустым: этаж на этапе наполнения
+     * (Трек B) ещё не содержит заданий — это легитимное состояние контента,
+     * а не ошибка формата.
+     */
+    tasks: z.array(FloorTaskDefinitionSchema).default([]),
     lights: z.array(FloorLightSchema).default([]),
     /** Секция Трека B: сервер её не читает. */
     visuals: FloorVisualsSchema.optional(),

@@ -180,13 +180,74 @@ describe('FloorManifestSchema (A1)', () => {
     manifest.floorIndex = 0;
     expect(FloorManifestSchema.safeParse(manifest).success).toBe(false);
 
-    const emptyTasks = clone(loadFixture());
-    emptyTasks.tasks = [];
-    expect(FloorManifestSchema.safeParse(emptyTasks).success).toBe(false);
-
     const emptyZones = clone(loadFixture());
     emptyZones.zones = [];
     expect(FloorManifestSchema.safeParse(emptyZones).success).toBe(false);
+  });
+
+  it('допускает пустой список задач: этаж может быть ещё не наполнен (1.4.0)', () => {
+    // Экспорт из Blender для 1-го этажа содержит "tasks": [] — это валидный
+    // этаж в работе автора (Трек B), а не ошибка формата.
+    const emptyTasks = clone(loadFixture());
+    emptyTasks.tasks = [];
+    expect(FloorManifestSchema.safeParse(emptyTasks).success).toBe(true);
+  });
+
+  it('floorId принимает контентный слаг (1.4.0)', () => {
+    const manifest = clone(loadFixture());
+    manifest.floorId = 'floor-1-reception';
+    expect(FloorManifestSchema.safeParse(manifest).success).toBe(true);
+
+    const empty = clone(loadFixture());
+    empty.floorId = '';
+    expect(FloorManifestSchema.safeParse(empty).success).toBe(false);
+  });
+
+  it('принимает occlusionWalls в visuals и отклоняет лишние поля (1.4.0)', () => {
+    const manifest = clone(loadFixture());
+    manifest.visuals = {
+      ...(manifest.visuals ?? {}),
+      occlusionWalls: [
+        {
+          roomNum: 3,
+          roomId: 'reception',
+          wallObject: 'Wall_South_03_Ресепшен',
+          texture: '/rooms/floor-1/walls/wall_south_03_reception.png',
+          triggerRects: [
+            { minX: 10, minY: 6, maxX: 16, maxY: 10 },
+            { minX: 10, minY: 10, maxX: 13, maxY: 12 },
+          ],
+          fadeAlpha: 0.18,
+        },
+      ],
+    };
+    const parsed = FloorManifestSchema.safeParse(manifest);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data.visuals?.occlusionWalls).toHaveLength(1);
+
+    const broken = clone(loadFixture());
+    broken.visuals = {
+      ...(broken.visuals ?? {}),
+      occlusionWalls: [{ roomNum: 1, roomId: 'hall' }],
+    };
+    expect(FloorManifestSchema.safeParse(broken).success).toBe(false);
+
+    const extra = clone(loadFixture());
+    extra.visuals = {
+      ...(extra.visuals ?? {}),
+      occlusionWalls: [
+        {
+          roomNum: 1,
+          roomId: 'hall',
+          wallObject: 'Wall_South_01_Холл',
+          texture: '/rooms/floor-1/walls/wall_south_01_hall.png',
+          triggerRects: [{ minX: 12, minY: 1, maxX: 15, maxY: 6 }],
+          fadeAlpha: 0.18,
+          playerId: '00000000-0000-4000-8000-000000000001',
+        },
+      ],
+    };
+    expect(FloorManifestSchema.safeParse(extra).success).toBe(false);
   });
 
   it('обратная совместимость: SpatialWorldPack остаётся валидным и не меняется', () => {

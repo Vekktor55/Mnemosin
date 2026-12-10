@@ -51,6 +51,22 @@ export type { RemoteSnapshot, InterpolationConfig } from './game-world/movement/
 export { parseNetworkProfile, oneWayDelayMs, shouldDrop } from './game-world/net/profile.js';
 export type { NetworkProfile } from './game-world/net/profile.js';
 
+// --- Трек B: прозрачность южных стен и визуальные данные этажа (чистые модули)
+export {
+  OCCLUSION_FADE_MS,
+  isInsideOcclusionRect,
+  resolveOccludedRoomIds,
+  stepOcclusionAlpha,
+} from './game-world/occlusion.js';
+export {
+  FLOOR_1_MANIFEST_URL,
+  FLOOR_1_OCCLUSION_URL,
+  DEFAULT_FLOOR_PROJECTION,
+  loadFloorVisuals,
+  parseOcclusionWalls,
+} from './game-world/room/floor-visuals.js';
+export type { FloorProjectionCalibration, FloorVisualsPayload } from './game-world/room/floor-visuals.js';
+
 // --- P05-B: оркестратор сцены и его порты (node-тестируемы, без PixiJS)
 export { GameWorld } from './game-world/GameWorld.js';
 export type { GameWorldOptions } from './game-world/GameWorld.js';

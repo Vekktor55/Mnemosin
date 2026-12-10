@@ -28,7 +28,12 @@ export const PROTOTYPE_HOT_RUNTIME_CONFIG: HotRuntimeConfig = Object.freeze({
 
 export interface PrototypeHotPlayer {
   readonly participantId: Parameters<HotRuntime['activateInputStream']>[0];
-  readonly spawnPointId: 'player-1' | 'player-2';
+  /**
+   * Идентификатор точки спавна в World Pack. Для P03-фикстуры — `player-1`/
+   * `player-2`, для этажа из контента — идентификаторы спавнов манифеста
+   * (например `spawn_1`/`spawn_2`).
+   */
+  readonly spawnPointId: string;
 }
 
 export class PrototypeHotMatch implements WsHotMatchPort {

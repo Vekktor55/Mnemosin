@@ -1,12 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
 import { AppError, CONTRACTS_VERSION, MatchId, ParticipantId } from '@mnemosin/contracts';
-import { parseWorldPack } from '@mnemosin/core';
 import { JwtService } from '@mnemosin/gateway-http';
 import { verifyWsToken, type WsAuthenticationResult } from '@mnemosin/gateway-ws';
 import { createPrototypeWsGateway, prototypeColdScene, prototypeRealtimeLimits } from './hot-wiring.js';
+import { loadPrototypeFloorSafe, resolvePrototypeFloorKind } from './floor-loader.js';
 import { registerDevQuickJoinRoute, type DevQuickJoinContext } from './dev-quick-join.js';
 import { loadConfigOrExit, readPackageVersion } from '@mnemosin/config';
 import { createLogger } from '@mnemosin/logging';
@@ -66,7 +64,16 @@ async function main(): Promise<void> {
       .filter((player) => !player.isGM)
       .slice(0, 2);
     if (configuredPlayers.length === 2) {
-      const pack = parseWorldPack(readFileSync(resolve(root, 'tests/fixtures/worldpack.v4.test.json'), 'utf8'));
+      // PROTOTYPE-ONLY: этаж прототипа. По умолчанию — 1-й этаж, экспортированный
+      // из Blender (`content/floors/floor-1`); `MNEMOSIN_PROTOTYPE_FLOOR=p03`
+      // возвращает сервер на тестовую P03-фикстуру (её же использует E2E).
+      const floor = loadPrototypeFloorSafe(root, resolvePrototypeFloorKind(process.env), (cause) => {
+        logger.warn(
+          { event: 'prototype_floor_fallback', reason: cause instanceof Error ? cause.message : String(cause) },
+          'prototype_floor_fallback',
+        );
+      });
+      const pack = floor.pack;
       const jwt = new JwtService({
         secret: config.env.JWT_SECRET,
         accessTtlSeconds: config.env.JWT_TTL_SECONDS,
@@ -80,7 +87,7 @@ async function main(): Promise<void> {
         pack,
         players: configuredPlayers.map((player, index) => ({
           participantId: ParticipantId.parse(player.playerId),
-          spawnPointId: index === 0 ? ('player-1' as const) : ('player-2' as const),
+          spawnPointId: floor.spawnPointIds[index] ?? floor.spawnPointIds[0] ?? 'player-1',
         })),
         matchId: prototypeMatchId,
         serverVersion: config.version,

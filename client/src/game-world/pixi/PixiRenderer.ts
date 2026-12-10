@@ -18,18 +18,15 @@
  */
 import { Application, Assets, Container, Filter, Graphics, Rectangle, Sprite, Texture, UniformGroup } from 'pixi.js';
 
-import { depthKey, depthTieBreak } from '../projection/GridProjection.js';
-import type { GridProjection, WorldPoint } from '../projection/GridProjection.js';
-import { P03_PROTOTYPE_ROOM } from '../room/p03.js';
+import { depthKey, depthTieBreak, GridProjection } from '../projection/GridProjection.js';
+import type { WorldPoint } from '../projection/GridProjection.js';
+import { OCCLUSION_FADE_MS, resolveOccludedRoomIds, stepOcclusionAlpha } from '../occlusion.js';
 import { OBLIQUE_ROOM } from '../room/oblique-room.js';
+import type { FloorVisualsPayload } from '../room/floor-visuals.js';
 // Требует client/src/game-world/character/hero-sheet.ts, созданный pack_sheet.py.
 import { HERO_SHEET } from '../character/hero-sheet.js';
-import type { SceneObject } from '@mnemosin/contracts';
+import type { FloorOcclusionWall, SceneObject } from '@mnemosin/contracts';
 
-const FLOOR_COLOR = 0x181822;
-const FLOOR_ALT_COLOR = 0x1e1e2a;
-const WALL_TOP_COLOR = 0x5a3f68;
-const WALL_FRONT_COLOR = 0x352640;
 const DOOR_OPEN_COLOR = 0x3f9b5a;
 const DOOR_CLOSED_COLOR = 0x9b5a3f;
 const DOOR_LOCKED_COLOR = 0x7a3f9b;
@@ -403,7 +400,7 @@ interface CharacterTrack {
 }
 
 export class PixiRenderer {
-  private readonly projection: GridProjection;
+  private projection: GridProjection;
   private app: Application | null = null;
   private world: Container | null = null;
   private readonly players = new Map<string, PlayerSprite>();
@@ -411,6 +408,17 @@ export class PixiRenderer {
   private tracks: CharacterTrack[] | null = null;
   private lastRenderAt = 0;
   private elapsedSec = 0;
+
+  // Визуальные данные этажа (Трек B): фон-текстура и прозрачные южные стены.
+  private floorVisuals: FloorVisualsPayload | null = null;
+  private backgroundSprite: Sprite | null = null;
+  private occlusionLayer: Container | null = null;
+  private readonly occlusionSprites = new Map<
+    string,
+    { readonly sprite: Sprite; readonly wall: FloorOcclusionWall; alpha: number }
+  >();
+  /** Позиция ЛОКАЛЬНОГО игрока: только она делает стены прозрачными. */
+  private ownPlayerPosition: WorldPoint | null = null;
 
   // Система освещения сцены (мировые координаты)
   private lightEnabled = USE_DYNAMIC_LIGHT;
@@ -452,11 +460,12 @@ export class PixiRenderer {
 
     this.initSceneLighting();
 
-    const USE_BAKED_ROOM = true; // PROTOTYPE-ONLY: переключатель для A/B сравнения
-    if (USE_BAKED_ROOM) {
-      await this.drawBakedRoom();
+    if (this.floorVisuals !== null) {
+      // Этаж из контента (Трек B): фон-текстура + калибровка проекции + стены.
+      await this.applyFloorVisuals();
     } else {
-      this.drawStaticRoom();
+      // P03-fallback: baked-комната тестовой комнаты.
+      await this.drawBakedRoom();
     }
 
     await this.loadCharacter();
@@ -464,11 +473,23 @@ export class PixiRenderer {
     this.setupLightingDebugHotkeys();
 
     // камера сразу в центр комнаты, не дожидаясь первого scene:keyframe
-    this.centerOn(
-      { x: OBLIQUE_ROOM.anchor.cx, y: OBLIQUE_ROOM.anchor.cy },
-      { width: parent.clientWidth, height: parent.clientHeight },
-    );
+    const center = this.floorVisuals?.defaultCenter ?? { x: OBLIQUE_ROOM.anchor.cx, y: OBLIQUE_ROOM.anchor.cy };
+    this.centerOn(center, { width: parent.clientWidth, height: parent.clientHeight });
     this.render();
+  }
+
+  /**
+   * Визуальные данные этажа (Трек B): фон-текстура, калибровка проекции и
+   * южные стены с прозрачностью.
+   *
+   * Вызывается ДО `init()` (данные грузятся параллельно с инициализацией
+   * PixiJS) либо после — тогда применяются немедленно.
+   */
+  async setFloorVisuals(visuals: FloorVisualsPayload | null): Promise<void> {
+    this.floorVisuals = visuals;
+    if (this.app !== null && this.world !== null) {
+      await this.applyFloorVisuals();
+    }
   }
 
   get canvas(): HTMLCanvasElement | null {
@@ -505,6 +526,8 @@ export class PixiRenderer {
 
   setPlayer(participantId: string, position: WorldPoint, own: boolean): void {
     const { tileWidth, tileDepth } = this.projection.config;
+    // Только локальный игрок влияет на прозрачность южных стен.
+    if (own) this.ownPlayerPosition = position;
     let entry = this.players.get(participantId);
     if (entry === undefined) {
       const sprite = new Sprite();
@@ -606,6 +629,8 @@ export class PixiRenderer {
 
     this.updateSceneLightsUniforms();
     this.updateRoomLightBounds();
+    // Прозрачность южных стен: шаг по реальному dt кадра (не по частоте WS).
+    this.updateOcclusion(dt * 1000);
     this.app.renderer.render(this.app.stage);
   }
 
@@ -615,6 +640,10 @@ export class PixiRenderer {
       this.onKeyDown = null;
     }
     this.clearPlayers();
+    this.clearOcclusionLayer();
+    this.backgroundSprite?.destroy();
+    this.backgroundSprite = null;
+    this.ownPlayerPosition = null;
     this.lightMarkersContainer?.destroy({ children: true });
     this.lightMarkersContainer = null;
     this.lightMarkerNodes.length = 0;
@@ -1073,6 +1102,91 @@ export class PixiRenderer {
     this.roomUniforms.update();
   }
 
+  /**
+   * Применение визуальных данных этажа: калибровка проекции, фон-текстура и
+   * слой южных стен поверх игроков.
+   *
+   * Текстуры остаются в кэше PixiJS `Assets`: повторное применение не плодит
+   * копии, а уничтожение сцены освобождает их вместе с renderer'ом.
+   */
+  private async applyFloorVisuals(): Promise<void> {
+    const world = this.world;
+    const visuals = this.floorVisuals;
+    if (world === null || visuals === null) return;
+
+    // 1. Калибровка проекции под рендер Blender (пиксель-в-пиксель).
+    this.projection = new GridProjection({
+      tileWidth: visuals.projection.tileWidth,
+      tileDepth: visuals.projection.tileDepth,
+      originX: visuals.projection.originX,
+      originY: visuals.projection.originY,
+      elevationStep: visuals.projection.elevationStep,
+    });
+
+    // 2. Baked-комната P03 не рисуется, когда есть этаж из контента.
+    this.roomSprite?.destroy();
+    this.roomSprite = null;
+
+    // 3. Фон этажа — нижний слой сцены, nearest-фильтрация (pixel-art).
+    this.backgroundSprite?.destroy();
+    this.backgroundSprite = null;
+    if (visuals.albedoUrl !== null) {
+      const texture = (await Assets.load(visuals.albedoUrl)) as Texture;
+      texture.source.scaleMode = 'nearest';
+      texture.source.update();
+      const sprite = new Sprite(texture);
+      sprite.anchor.set(0);
+      sprite.position.set(0, 0);
+      sprite.zIndex = -100000;
+      world.addChild(sprite);
+      this.backgroundSprite = sprite;
+    }
+
+    // 4. Слой южных стен — ПОВЕРХ игроков (zIndex больше игровых сущностей).
+    this.clearOcclusionLayer();
+    if (visuals.occlusionWalls.length > 0) {
+      const layer = new Container();
+      layer.zIndex = 100000;
+      world.addChild(layer);
+      this.occlusionLayer = layer;
+      for (const wall of visuals.occlusionWalls) {
+        const texture = (await Assets.load(wall.texture)) as Texture;
+        texture.source.scaleMode = 'nearest';
+        texture.source.update();
+        const sprite = new Sprite(texture);
+        sprite.anchor.set(0);
+        sprite.position.set(0, 0);
+        sprite.alpha = 1;
+        layer.addChild(sprite);
+        this.occlusionSprites.set(wall.roomId, { sprite, wall, alpha: 1 });
+      }
+    }
+  }
+
+  /** Снос слоя южных стен (при смене этажа или уничтожении сцены). */
+  private clearOcclusionLayer(): void {
+    for (const entry of this.occlusionSprites.values()) entry.sprite.destroy();
+    this.occlusionSprites.clear();
+    this.occlusionLayer?.destroy({ children: true });
+    this.occlusionLayer = null;
+  }
+
+  /**
+   * Плавная прозрачность южных стен: решает ТОЛЬКО позиция локального игрока.
+   * Удалённые игроки на прозрачность не влияют.
+   */
+  private updateOcclusion(dtMs: number): void {
+    if (this.occlusionSprites.size === 0) return;
+    const own = this.ownPlayerPosition;
+    const walls = [...this.occlusionSprites.values()].map((entry) => entry.wall);
+    const occluded = own === null ? new Set<string>() : new Set(resolveOccludedRoomIds(own.x, own.y, walls));
+    for (const entry of this.occlusionSprites.values()) {
+      const target = occluded.has(entry.wall.roomId) ? entry.wall.fadeAlpha : 1;
+      entry.alpha = stepOcclusionAlpha(entry.alpha, target, dtMs, OCCLUSION_FADE_MS, entry.wall.fadeAlpha);
+      entry.sprite.alpha = entry.alpha;
+    }
+  }
+
   private async drawBakedRoom(): Promise<void> {
     const world = this.world;
     if (world === null) return;
@@ -1094,48 +1208,6 @@ export class PixiRenderer {
     if (USE_DYNAMIC_LIGHT) {
       await this.tryAttachRoomLighting(room);
     }
-  }
-
-  private drawStaticRoom(): void {
-    const world = this.world;
-    if (world === null) return;
-    const room = P03_PROTOTYPE_ROOM;
-    const wall = new Set(room.wallCells.map((cell) => `${cell.gx}:${cell.gy}`));
-    for (let gx = room.bounds.minGx; gx <= room.bounds.maxGx; gx += 1) {
-      for (let gy = room.bounds.minGy; gy <= room.bounds.maxGy; gy += 1) {
-        this.drawFloor(world, gx, gy);
-        if (wall.has(`${gx}:${gy}`)) this.drawWall(world, gx, gy);
-      }
-    }
-  }
-
-  private drawFloor(world: Container, gx: number, gy: number): void {
-    const tile = new Graphics();
-    tile.roundPixels = true;
-    const { tileWidth, tileDepth } = this.projection.config;
-    tile.rect(gx * tileWidth, gy * tileDepth, tileWidth, tileDepth);
-    tile.fill((gx + gy) % 2 === 0 ? FLOOR_COLOR : FLOOR_ALT_COLOR);
-    tile.zIndex = gy + gx * 1e-4;
-    world.addChild(tile);
-  }
-
-  /** Прямоугольный «блок» стены: верхняя грань + фронтальный фасад вверх по -Y. */
-  private drawWall(world: Container, gx: number, gy: number): void {
-    const { tileWidth, tileDepth, elevationStep } = this.projection.config;
-
-    const top = new Graphics();
-    top.roundPixels = true;
-    top.rect(gx * tileWidth, gy * tileDepth - elevationStep, tileWidth, tileDepth);
-    top.fill(WALL_TOP_COLOR);
-    top.zIndex = gy + gx * 1e-4 + 0.1;
-    world.addChild(top);
-
-    const front = new Graphics();
-    front.roundPixels = true;
-    front.rect(gx * tileWidth, gy * tileDepth, tileWidth, elevationStep);
-    front.fill(WALL_FRONT_COLOR);
-    front.zIndex = gy + gx * 1e-4 + 0.05;
-    world.addChild(front);
   }
 
   private doorColor(portalState: SceneObject['portalState']): number {

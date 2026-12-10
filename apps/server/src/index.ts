@@ -31,3 +31,16 @@ export {
   type DevQuickJoinResponse,
   type DevAccessTokenIssuer,
 } from './dev-quick-join.js';
+export {
+  loadFloorManifestFloor,
+  loadPrototypeFloor,
+  loadPrototypeFloorSafe,
+  resolvePrototypeFloorKind,
+  floorManifestToSpatialWorldPack,
+  deriveUuid,
+  FLOOR_1_CONTENT_PATH,
+  P03_FIXTURE_PATH,
+  type LoadedPrototypeFloor,
+  type PrototypeFloor,
+  type PrototypeFloorKind,
+} from './floor-loader.js';

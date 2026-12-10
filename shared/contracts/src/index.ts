@@ -26,8 +26,12 @@
  *           (match_started/floor_started/evacuation_started/
  *           deactivation_detected/clean_syringes_issued/match_ended) —
  *           аддитивное расширение enum, прежние значения не менялись
+ *   1.4.0 — Трек B / 1-й этаж: FloorManifest.floorId принимает контентный слаг
+ *           (Blender-экспорт), tasks допускает пустой список (этаж в наполнении),
+ *           visuals.occlusionWalls — конфиг прозрачности южных стен; все
+ *           изменения обратно совместимы с прежними манифестами
  */
-export const CONTRACTS_VERSION = '1.3.0';
+export const CONTRACTS_VERSION = '1.4.0';
 
 // --- базовые
 export * from './ids.js';
