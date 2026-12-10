@@ -22,8 +22,12 @@
  *           инвентарь, шприцы, приборы, искажения Носителя, цикл матча,
  *           планируемые v1-сообщения) — аддитивно, без изменения активных
  *           схем P04–P06
+ *   1.3.0 — Трек A / Шаг A2: V1TimelineEventKind += жизненные события цикла
+ *           (match_started/floor_started/evacuation_started/
+ *           deactivation_detected/clean_syringes_issued/match_ended) —
+ *           аддитивное расширение enum, прежние значения не менялись
  */
-export const CONTRACTS_VERSION = '1.2.0';
+export const CONTRACTS_VERSION = '1.3.0';
 
 // --- базовые
 export * from './ids.js';

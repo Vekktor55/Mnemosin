@@ -162,7 +162,14 @@ export const V1PostgameGuessSchema = z
   .strict();
 export type V1PostgameGuess = z.infer<typeof V1PostgameGuessSchema>;
 
-/** Виды ключевых событий хронологии матча. */
+/**
+ * Виды ключевых событий хронологии матча.
+ *
+ * Кроме событий предметов и приборов (A3) сюда входят **жизненные** события
+ * цикла, которые собирает автомат матча (A2): старт партии, переходы этажей,
+ * эвакуация, срабатывание датчика дезактивации, выдача шприцов и завершение
+ * матча. Набор расширен аддитивно — прежние значения не менялись.
+ */
 export const V1TimelineEventKindSchema = z.enum([
   'syringe_contaminated',
   'generator_sabotaged',
@@ -171,6 +178,12 @@ export const V1TimelineEventKindSchema = z.enum([
   'clean_syringe_delivered',
   'carrier_injected',
   'purifier_completed',
+  'match_started',
+  'floor_started',
+  'evacuation_started',
+  'deactivation_detected',
+  'clean_syringes_issued',
+  'match_ended',
 ]);
 export type V1TimelineEventKind = z.infer<typeof V1TimelineEventKindSchema>;
 
