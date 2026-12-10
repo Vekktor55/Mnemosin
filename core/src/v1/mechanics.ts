@@ -50,6 +50,8 @@ import {
 } from './tasks.js';
 import type {
   V1HoldLabelFilter,
+  V1HoldOutcomeResolver,
+  V1HoldValidator,
   V1ItemOperationResult,
   V1LocalAudioEvent,
   V1MechanicsConfig,
@@ -86,6 +88,8 @@ export class V1Mechanics {
   private readonly scanCompletions: V1ScanCompletion[] = [];
   private terminalFilter: V1TerminalOutputFilter | null = null;
   private holdLabelFilter: V1HoldLabelFilter | null = null;
+  private holdValidator: V1HoldValidator | null = null;
+  private holdOutcomeResolver: V1HoldOutcomeResolver | null = null;
   private lastTickMs = 0;
 
   constructor(deps: V1MechanicsDeps) {
@@ -167,8 +171,37 @@ export class V1Mechanics {
   }
 
   /** Подпись действия для UI; A4 может подменить смысл. */
-  getHoldLabel(participantId: ParticipantId, holdKind: V1HoldKind): string | null {
-    return this.holdLabelFilter?.(holdKind, participantId) ?? null;
+  getHoldLabel(participantId: ParticipantId, holdKind: V1HoldKind, anchorId?: string): string | null {
+    return this.holdLabelFilter?.(holdKind, participantId, anchorId) ?? null;
+  }
+
+  /**
+   * Валидатор удержания — **точка расширения для A4**.
+   *
+   * Вызывается до штатных правил: если вернул решение, оно authoritative.
+   * Нужно для искажения Носителя: его «ремонт» генератора на 2+ этаже
+   * принимается, хотя стандартные правила ремонт при исправном генераторе
+   * отклоняют.
+   */
+  setHoldValidator(validator: V1HoldValidator | null): void {
+    this.holdValidator = validator;
+  }
+
+  /**
+   * Авторитетное разрешение удержания — **точка расширения для A4**.
+   *
+   * Позволяет искажению изменить серверный исход действия: Носитель видит в
+   * UI «сброс перегрузки», а сервер реально отключает питание.
+   */
+  setHoldOutcomeResolver(resolver: V1HoldOutcomeResolver | null): void {
+    this.holdOutcomeResolver = resolver;
+  }
+
+  /** Есть ли на текущем этаже генератор (оборудование питания). */
+  currentFloorHasGenerator(): boolean {
+    const manifest = this.getCurrentManifest();
+    if (manifest === null) return false;
+    return manifest.anchors.some((anchor) => anchor.kind === 'generator');
   }
 
   // ------------------------------------------------------------- жизненный цикл
@@ -206,7 +239,7 @@ export class V1Mechanics {
     tickScanCooldowns(this.world, elapsedMs);
     this.advanceHolds(nowMs, elapsedMs);
 
-    const purifier = tickPurifier(this.world, elapsedMs, generatorPowered(this.world));
+    const purifier = tickPurifier(this.world, elapsedMs, this.powerAvailable());
     if (purifier.completed) {
       this.appendTerminal('purifier_completed', 'Очистка шприца завершена', nowMs);
       this.reportTimeline('purifier_completed', 'Шприц очищен', nowMs);
@@ -256,7 +289,7 @@ export class V1Mechanics {
     const manifest = this.getCurrentManifest();
     if (manifest === null) return { accepted: false, reason: 'no_floor_manifest' };
 
-    const validation = this.validateHold(player, anchorId, holdKind, manifest);
+    const validation = this.validateHold(player, anchorId, holdKind, manifest, nowMs);
     if (!validation.accepted) return validation;
 
     const durationMs = this.holdDuration(anchorId, holdKind, manifest);
@@ -332,13 +365,7 @@ export class V1Mechanics {
 
   /** Загрузить предмет в установку очистки. */
   loadIntoPurifier(participantId: ParticipantId, itemId: string, nowMs: number): V1ItemOperationResult {
-    const result = loadPurifier(
-      this.world,
-      participantId,
-      this.world.purifier.anchorId,
-      itemId,
-      generatorPowered(this.world),
-    );
+    const result = loadPurifier(this.world, participantId, this.world.purifier.anchorId, itemId, this.powerAvailable());
     if (result.outcome === 'inserted') {
       this.appendTerminal('purifier_started', 'Начата очистка шприца', nowMs);
     }
@@ -392,7 +419,7 @@ export class V1Mechanics {
     if (manifest === null) return { ok: false, reason: 'no_floor_manifest' };
     const task = findTask(manifest, taskId);
     if (task === null) return { ok: false, reason: 'unknown_task' };
-    const availability = checkTaskAvailability(this.world, participantId, task, generatorPowered(this.world));
+    const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
     if (!availability.ok) return availability;
     const result = submitKeypadSequence(this.world, participantId, task, sequence, nowMs);
     if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
@@ -411,7 +438,7 @@ export class V1Mechanics {
       (candidate) => candidate.primitive === 'read' && candidate.targetAnchorId === anchorId,
     );
     if (task === undefined) return { ok: false, reason: 'no_read_task_at_anchor' };
-    const availability = checkTaskAvailability(this.world, participantId, task, generatorPowered(this.world));
+    const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
     if (!availability.ok) return availability;
     const result = readAnchor(this.world, participantId, manifest, anchorId, nowMs);
     if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
@@ -432,7 +459,7 @@ export class V1Mechanics {
         candidate.primitive === 'pickup_insert' && candidate.targetAnchorId === anchorId && candidate.itemId === itemId,
     );
     if (task === undefined) return { ok: false, reason: 'no_matching_insert_task' };
-    const availability = checkTaskAvailability(this.world, participantId, task, generatorPowered(this.world));
+    const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
     if (!availability.ok) return availability;
     const result = insertTaskItem(this.world, participantId, manifest, anchorId, itemId, nowMs);
     if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
@@ -492,6 +519,18 @@ export class V1Mechanics {
   }
 
   /**
+   * Доступно ли питание на текущем этаже.
+   *
+   * На этажах **без** генератора (например, 1-й этаж Floor 1) системы питания
+   * нет вовсе: установка очистки не встаёт на паузу, а задачи, требующие
+   * питания, не блокируются. Искажения оборудования тоже не активируются.
+   */
+  private powerAvailable(): boolean {
+    if (!this.currentFloorHasGenerator()) return true;
+    return generatorPowered(this.world);
+  }
+
+  /**
    * Синхронизация выданных шприцов с автоматом A2.
    *
    * 2 чистых шприца выдаются на выходе из 1-го шлюза: автомат увеличивает
@@ -544,6 +583,24 @@ export class V1Mechanics {
   ): void {
     const player = this.world.players.get(hold.participantId);
     if (player === undefined) return;
+
+    // Точка расширения A4: авторитетный исход действия может быть подменён
+    // искажением Носителя (UI показывает одно, сервер делает другое).
+    const custom = this.holdOutcomeResolver?.({
+      participantId: hold.participantId,
+      anchorId: hold.anchorId,
+      holdKind: hold.holdKind,
+      nowMs,
+    });
+    if (custom !== undefined && custom.handled) {
+      if (custom.terminalEventKind !== undefined && custom.terminalSummary !== undefined) {
+        this.appendTerminal(custom.terminalEventKind, custom.terminalSummary, nowMs);
+      }
+      if (custom.timelineKind !== undefined && custom.timelineSummary !== undefined) {
+        this.reportTimeline(custom.timelineKind, custom.timelineSummary, nowMs);
+      }
+      return;
+    }
 
     switch (hold.holdKind) {
       case 'repair_generator': {
@@ -611,7 +668,13 @@ export class V1Mechanics {
     anchorId: string,
     holdKind: V1HoldKind,
     manifest: FloorManifest,
+    nowMs: number,
   ): { readonly accepted: boolean; readonly reason?: string; readonly taskId?: string } {
+    // Точка расширения A4: искажение Носителя может принять удержание,
+    // которое штатные правила отклонили бы (ложная подпись в UI).
+    const custom = this.holdValidator?.({ participantId: player.participantId, anchorId, holdKind, nowMs });
+    if (custom !== undefined && custom !== null) return custom;
+
     const anchor = manifest.anchors.find((candidate) => candidate.anchorId === anchorId);
     switch (holdKind) {
       case 'repair_generator': {
@@ -675,12 +738,7 @@ export class V1Mechanics {
       case 'generic_task': {
         const task = manifest.tasks.find((candidate) => candidate.anchorId === anchorId);
         if (task === undefined) return { accepted: false, reason: 'unknown_task' };
-        const availability = checkTaskAvailability(
-          this.world,
-          player.participantId,
-          task,
-          generatorPowered(this.world),
-        );
+        const availability = checkTaskAvailability(this.world, player.participantId, task, this.powerAvailable());
         if (!availability.ok) {
           return availability.reason === undefined
             ? { accepted: false }

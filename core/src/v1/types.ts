@@ -11,8 +11,10 @@ import type {
   V1PurifierState,
   V1Role,
   V1SyringeState,
+  V1TerminalEventKind,
   V1TerminalLogEntry,
   V1TerminalSummary,
+  V1TimelineEventKind,
 } from '@mnemosin/contracts';
 
 import type { V1MatchLifecycle } from '../match/lifecycle.js';
@@ -216,8 +218,83 @@ export type V1TerminalOutputFilter = (summary: V1TerminalSummary, participantId:
  * Подмена смысла действия в UI оборудования — **точка расширения для A4**.
  *
  * Возвращает подменённую подпись или `null`, чтобы оставить штатную.
+ * `anchorId` передаётся, чтобы A4 мог указать в приватном флаге искажения
+ * конкретный прибор (например, якорь генератора).
  */
-export type V1HoldLabelFilter = (holdKind: V1HoldKind, participantId: ParticipantId) => string | null;
+export type V1HoldLabelFilter = (
+  holdKind: V1HoldKind,
+  participantId: ParticipantId,
+  anchorId?: string,
+) => string | null;
+
+/** Вход валидатора удержания (точка расширения A4). */
+export interface V1HoldValidationInput {
+  readonly participantId: ParticipantId;
+  readonly anchorId: string;
+  readonly holdKind: V1HoldKind;
+  readonly nowMs: number;
+}
+
+/** Решение валидатора удержания. */
+export interface V1HoldValidationDecision {
+  readonly accepted: boolean;
+  readonly reason?: string;
+  readonly taskId?: string;
+}
+
+/**
+ * Валидатор удержания — **точка расширения для A4**.
+ *
+ * Вызывается **до** штатных правил: если вернул решение, оно используется
+ * вместо стандартного. `null` означает «штатные правила решают сами».
+ */
+export type V1HoldValidator = (input: V1HoldValidationInput) => V1HoldValidationDecision | null;
+
+/** Вход авторитетного разрешения удержания (точка расширения A4). */
+export interface V1HoldResolutionInput {
+  readonly participantId: ParticipantId;
+  readonly anchorId: string;
+  readonly holdKind: V1HoldKind;
+  readonly nowMs: number;
+}
+
+/**
+ * Результат авторитетного разрешения удержания.
+ *
+ * `handled: true` — действие выполнено резолвером, штатная обработка не
+ * применяется. Записи журнала терминала и хронологии матча поручаются
+ * фасаду механик, чтобы все они писались в одном месте.
+ */
+export interface V1HoldResolution {
+  readonly handled: boolean;
+  readonly terminalEventKind?: V1TerminalEventKind;
+  readonly terminalSummary?: string;
+  readonly timelineKind?: V1TimelineEventKind;
+  readonly timelineSummary?: string;
+}
+
+/**
+ * Авторитетное разрешение удержания — **точка расширения для A4**.
+ *
+ * Позволяет искажению Носителя изменить *серверный* исход действия (реальное
+ * отключение питания вместо показанного в UI «сброса перегрузки»), не меняя
+ * публичную проекцию удержания.
+ */
+export type V1HoldOutcomeResolver = (input: V1HoldResolutionInput) => V1HoldResolution;
+
+/**
+ * Сдвиг данных терминала, применяемый к Носителю на 1-м этаже.
+ *
+ * Значения — PROTOTYPE-ONLY (V1-05).
+ */
+export interface V1PerceptionShift {
+  /** Сдвиг счётчика силуэтов зоны. */
+  readonly zoneCountOffset: number;
+  /** Сдвиг таймкодов журнала терминала (мс). */
+  readonly timestampShiftMs: number;
+  /** Пропустить последнюю строку журнала. */
+  readonly omitEntries: boolean;
+}
 
 /** Зависимости фасада механик v1. */
 export interface V1MechanicsDeps {
