@@ -34,4 +34,5 @@ export * from './worldpack/index.js';
 export * from './hot/index.js';
 export * from './cold/index.js';
 export * from './match/index.js';
+export * from './v1/index.js';
 export * from './services.js';
