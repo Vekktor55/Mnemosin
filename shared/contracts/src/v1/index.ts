@@ -20,4 +20,5 @@ export * from './v1-inventory.js';
 export * from './v1-devices.js';
 export * from './v1-perception.js';
 export * from './v1-match.js';
+export * from './v1-views.js';
 export * from './v1-protocol.js';

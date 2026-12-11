@@ -1,0 +1,37 @@
+{
+  "roleSeed": 20261211,
+  "interactionRadiusCells": 1.5,
+  "syringeRadiusCells": 1.5,
+  "maxScanResults": 32,
+  "match": {
+    "totalFloors": 3,
+    "introFloorDurationMs": 60000,
+    "standardFloorDurationMs": 120000,
+    "sterilizationDurationMs": 15000,
+    "evacuationWindowMs": 15000,
+    "airlockDurationMs": 90000
+  },
+  "mechanics": {
+    "detectiveMaxScansPerFloor": 2,
+    "detectiveScanHoldMs": 3000,
+    "detectiveScanCooldownMs": 10000,
+    "detectiveScanRadiusCells": 1.5,
+    "contaminateHoldMs": 4000,
+    "contaminateClickAtMs": 3000,
+    "symptomDelayMs": 45000,
+    "purifierDurationMs": 15000,
+    "generatorSabotageHoldMs": 3500,
+    "generatorRepairHoldMs": 5000,
+    "generatorSabotageCooldownMs": 50000,
+    "trashBinHoldMs": 2500,
+    "maxContaminationsPerFloor": 1,
+    "neutralizerCount": 1,
+    "clickRadiusCells": 2
+  },
+  "perception": {
+    "terminalCountShiftMax": 1,
+    "terminalTimestampShiftMaxMs": 5000,
+    "terminalOmitEntryChance": 0.25,
+    "generatorResetLabel": "Сброс перегрузки генератора"
+  }
+}

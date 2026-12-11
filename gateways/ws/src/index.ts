@@ -20,6 +20,7 @@ export type {
   WsHotSchedulerPort,
   WsHotTickResult,
   WsHotSimulationState,
+  WsHotPlayerState,
   WsAuthenticatedActor,
   WsAuthenticationResult,
   WsStaticScene,
@@ -27,6 +28,9 @@ export type {
   WsColdSceneLoader,
   WsDurableEventChannel,
   WsHiddenFactSource,
+  WsV1MatchPort,
+  WsV1Attachment,
+  WsV1Send,
   ConnectionActorContext,
   WsConnectionState,
 } from './deps.js';

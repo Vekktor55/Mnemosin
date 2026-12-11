@@ -15,6 +15,7 @@ import type {
   WorldPosition,
   MovementInput,
   ConnectionEpoch,
+  V1ClientEnvelope,
 } from '@mnemosin/contracts';
 
 import type { RealtimeNetworkConfig } from './config.js';
@@ -121,6 +122,25 @@ export interface WsHiddenFactSource {
   hiddenFact(participantId: ParticipantId): { readonly hiddenRole: string | null; readonly infected: boolean };
 }
 
+/** Уже сериализованный персональный пакет v1; общий private broadcast запрещён. */
+export type WsV1Send = (serializedEnvelope: string) => void;
+
+export interface WsV1Attachment {
+  readonly participantId: ParticipantId;
+  readonly matchId: MatchId;
+  readonly connectionId: string;
+  readonly send: WsV1Send;
+}
+
+/** Отдельный optional-порт A5: gateway не зависит от реализации доменной сессии. */
+export interface WsV1MatchPort {
+  attach(attachment: WsV1Attachment, nowMs: number): void;
+  detach(participantId: ParticipantId, connectionId: string): void;
+  receive(participantId: ParticipantId, message: V1ClientEnvelope, nowMs: number): void;
+  tick(players: readonly WsHotPlayerState[], nowMs: number): void;
+  close?(): void;
+}
+
 export interface WsGatewayLog {
   info(obj: unknown, msg?: string): void;
   warn(obj: unknown, msg?: string): void;
@@ -136,6 +156,7 @@ export interface WsGatewayDeps {
   readonly scene: WsStaticScene;
   authenticate(token: string): Promise<WsAuthenticationResult>;
   readonly hiddenFacts?: WsHiddenFactSource;
+  readonly v1?: WsV1MatchPort;
   readonly loadColdScene?: WsColdSceneLoader;
   readonly limits: RealtimeNetworkConfig;
   readonly serverVersion: string;

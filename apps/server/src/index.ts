@@ -15,6 +15,13 @@ export {
   type PrototypeHotPlayer,
   type PrototypeWsOptions,
 } from './hot-wiring.js';
+export { V1Session, prototypeFloorManifests, type V1SessionOptions, type V1SessionPlayer } from './v1-session.js';
+export {
+  loadV1RuntimeConfig,
+  V1RuntimeConfigSchema,
+  V1_RUNTIME_CONFIG_PATH,
+  type V1RuntimeConfig,
+} from './v1-config.js';
 export {
   buildHealthPayload,
   buildVersionPayload,

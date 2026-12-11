@@ -16,10 +16,14 @@ import {
   SceneSequence,
   WorldEpoch,
   WS_CLOSE_CODE,
+  V1ServerEnvelopeSchema,
   WsServerEnvelopeSchema,
   type SceneKeyframePayload,
   type SceneDeltaPayload,
   type SceneResyncMessage,
+  type V1ClientEnvelope,
+  type V1ClientMessageType,
+  type V1ServerEnvelope,
   type WsClientEnvelope,
   type WsClientMessageType,
   type WsServerEnvelope,
@@ -59,6 +63,7 @@ export interface WSClientOptions {
   readonly onDelta?: (delta: SceneDeltaPayload) => void;
   readonly onReady?: () => void;
   readonly onResyncRequired?: (reason: string) => void;
+  readonly onV1Message?: (message: V1ServerEnvelope) => void;
   readonly onClose?: (code: number) => void;
   readonly reconnect?: Partial<ReconnectLimits>;
   readonly heartbeat?: Partial<HeartbeatLimits>;
@@ -94,6 +99,10 @@ type ServerHandler = (message: WsServerEnvelope) => void;
  */
 export type WsServerMessage<TType extends WsServerMessageType> = Extract<WsServerEnvelope, { type: TType }>;
 export type WsClientPayload<TType extends WsClientMessageType> = Extract<WsClientEnvelope, { type: TType }>['payload'];
+export type WsV1ClientPayload<TType extends V1ClientMessageType> = Extract<
+  V1ClientEnvelope,
+  { type: TType }
+>['payload'];
 
 /** Субпротокол handshake (D123): `mnemosin.v1.<jwt>`; токен никогда не в URL. */
 export function wsSubprotocol(token: string): string {
@@ -110,6 +119,7 @@ export class WSClient {
   private readonly onDelta: WSClientOptions['onDelta'] | null;
   private readonly onReady: WSClientOptions['onReady'] | null;
   private readonly onResyncRequired: WSClientOptions['onResyncRequired'] | null;
+  private readonly onV1Message: WSClientOptions['onV1Message'] | null;
   private readonly onClose: WSClientOptions['onClose'] | null;
   private readonly networkProfile: NetworkProfile | null;
   private readonly rng: () => number;
@@ -136,6 +146,7 @@ export class WSClient {
     this.onDelta = options.onDelta ?? null;
     this.onReady = options.onReady ?? null;
     this.onResyncRequired = options.onResyncRequired ?? null;
+    this.onV1Message = options.onV1Message ?? null;
     this.onClose = options.onClose ?? null;
     this.limits = { ...DEFAULT_RECONNECT_LIMITS, ...options.reconnect };
     this.heartbeatLimits = { ...DEFAULT_HEARTBEAT_LIMITS, ...options.heartbeat };
@@ -186,6 +197,18 @@ export class WSClient {
       type,
       payload,
     } as WsClientEnvelope;
+    this.rawSend(envelope);
+  }
+
+  /** Отдельный v1-каталог A5; не меняет активный movement envelope. */
+  sendV1<T extends V1ClientMessageType>(type: T, payload: WsV1ClientPayload<T>): void {
+    const envelope = {
+      protocolVersion: 'v1',
+      schemaVersion: 1,
+      messageId: MessageId.parse(newMessageId()),
+      type,
+      payload,
+    } as V1ClientEnvelope;
     this.rawSend(envelope);
   }
 
@@ -286,7 +309,7 @@ export class WSClient {
     }
   }
 
-  private rawSend(envelope: WsClientEnvelope): void {
+  private rawSend(envelope: WsClientEnvelope | V1ClientEnvelope): void {
     const socket = this.socket;
     if (socket === null || socket.readyState !== WebSocket.OPEN) return;
     // Искусственная деградация — движение (scene:input) и RTT-проба (ping);
@@ -316,7 +339,9 @@ export class WSClient {
     }
     const parsed = WsServerEnvelopeSchema.safeParse(json);
     if (!parsed.success) {
-      console.warn('ws-client: кадр не прошёл WsServerEnvelopeSchema — игнорирован');
+      const v1Parsed = V1ServerEnvelopeSchema.safeParse(json);
+      if (v1Parsed.success) this.onV1Message?.(v1Parsed.data);
+      else console.warn('ws-client: кадр не прошёл WS envelope schema — игнорирован');
       return;
     }
     const message = parsed.data;

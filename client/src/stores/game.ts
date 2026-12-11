@@ -13,6 +13,8 @@ export interface GameHudState {
   readonly ready: boolean;
   readonly myParticipantId: string | null;
   readonly playerCount: number;
+  readonly ownX: number;
+  readonly ownY: number;
 }
 
 export const EMPTY_GAME_HUD: GameHudState = Object.freeze({
@@ -23,6 +25,8 @@ export const EMPTY_GAME_HUD: GameHudState = Object.freeze({
   ready: false,
   myParticipantId: null,
   playerCount: 0,
+  ownX: 0,
+  ownY: 0,
 });
 
 export const gameStore = writable<GameHudState>(EMPTY_GAME_HUD);

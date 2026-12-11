@@ -3,7 +3,16 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import websocketPlugin from '@fastify/websocket';
 import type { WebSocket } from '@fastify/websocket';
-import { InputStreamId, WsClientEnvelopeSchema, WS_CLOSE_CODE, type WsErrorCode } from '@mnemosin/contracts';
+import {
+  InputStreamId,
+  MessageId,
+  V1ClientEnvelopeSchema,
+  V1ServerEnvelopeSchema,
+  V1_CLIENT_MESSAGE_TYPES,
+  WsClientEnvelopeSchema,
+  WS_CLOSE_CODE,
+  type WsErrorCode,
+} from '@mnemosin/contracts';
 
 import { closeWithCode, extractHandshakeToken } from './auth.js';
 import { ConnectionRegistry, WsConnectionRecord } from './connection-registry.js';
@@ -35,10 +44,41 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
   const isBackpressured = deps.isBackpressured ?? ((buffered, limit) => buffered > limit);
   const replication = new SceneReplicationService(deps, registry);
   const envelope = replication.envelope;
-  deps.hot.setTickListener((result) => replication.publish(result));
+  deps.hot.setTickListener((result) => {
+    replication.publish(result);
+    try {
+      deps.v1?.tick(deps.hot.runtime.getState().players, now());
+    } catch (error: unknown) {
+      // Доменная v1-ошибка не должна останавливать HOT-контур движения.
+      deps.logger?.error({ err: error }, 'v1 tick failed');
+    }
+  });
 
   function sendError(record: WsConnectionRecord, code: WsErrorCode, messageKey: string, retryable: boolean): void {
     replication.sendReliable(record, envelope('connection:error', { code, messageKey, retryable }));
+  }
+
+  function sendV1Error(
+    record: WsConnectionRecord,
+    code: WsErrorCode,
+    messageKey: string,
+    retryable: boolean,
+    relatedMessageId?: MessageId,
+  ): void {
+    if (record.socket.readyState !== 1) return;
+    const message = V1ServerEnvelopeSchema.parse({
+      protocolVersion: 'v1',
+      schemaVersion: 1,
+      messageId: newId(),
+      type: 'match:v1:error',
+      payload: {
+        code,
+        messageKey,
+        retryable,
+        ...(relatedMessageId === undefined ? {} : { relatedMessageId }),
+      },
+    });
+    record.socket.send(JSON.stringify(message));
   }
 
   async function handleMessage(record: WsConnectionRecord, raw: Buffer): Promise<void> {
@@ -52,17 +92,47 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
       return;
     }
     const parsed = WsClientEnvelopeSchema.safeParse(json);
-    if (!parsed.success) {
-      sendError(record, 'PROTOCOL_INVALID_MESSAGE', 'protocol.invalid_message', false);
+    if (parsed.success) {
+      await routeWsMessage(record, parsed.data, {
+        runtime: deps.hot.runtime,
+        replication,
+        now,
+        inputRatePerSecond: deps.limits.inputRatePerSecond,
+        sendError,
+      });
       return;
     }
-    await routeWsMessage(record, parsed.data, {
-      runtime: deps.hot.runtime,
-      replication,
-      now,
-      inputRatePerSecond: deps.limits.inputRatePerSecond,
-      sendError,
-    });
+
+    const messageType =
+      typeof json === 'object' && json !== null && 'type' in json && typeof json.type === 'string'
+        ? json.type
+        : undefined;
+    const isV1Command = V1_CLIENT_MESSAGE_TYPES.some((candidate) => candidate === messageType);
+    if (isV1Command && deps.v1 !== undefined) {
+      if (record.state !== 'ready') {
+        sendV1Error(record, 'CONNECTION_NOT_READY', 'connection.not_ready', false);
+        return;
+      }
+      const v1Parsed = V1ClientEnvelopeSchema.safeParse(json);
+      if (!v1Parsed.success) {
+        const relatedMessageId =
+          typeof json === 'object' && json !== null && 'messageId' in json && typeof json.messageId === 'string'
+            ? MessageId.safeParse(json.messageId)
+            : undefined;
+        sendV1Error(
+          record,
+          'PROTOCOL_INVALID_MESSAGE',
+          'protocol.invalid_v1_message',
+          false,
+          relatedMessageId?.success ? relatedMessageId.data : undefined,
+        );
+        return;
+      }
+      deps.v1.receive(record.context.actorId, v1Parsed.data, now());
+      return;
+    }
+
+    sendError(record, 'PROTOCOL_INVALID_MESSAGE', 'protocol.invalid_message', false);
   }
 
   async function authenticate(
@@ -112,7 +182,13 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
         projectionKind: actor.projectionKind,
         permissions: [...actor.permissions],
         isReconnect: context.connectionEpoch > 1,
-        supportedFeatures: ['scene:keyframe', 'scene:delta', 'scene:resync', 'scene:input-ack'],
+        supportedFeatures: [
+          'scene:keyframe',
+          'scene:delta',
+          'scene:resync',
+          'scene:input-ack',
+          ...(deps.v1 === undefined ? [] : ['match:v1:state']),
+        ],
       }),
     );
     return record;
@@ -138,7 +214,10 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
     };
     const removeRecord = (): void => {
       lifecycleState = 'closed';
-      if (record !== undefined) registry.remove(record.context.connectionId);
+      if (record !== undefined) {
+        registry.remove(record.context.connectionId);
+        deps.v1?.detach(record.context.actorId, record.context.connectionId);
+      }
       release();
     };
 
@@ -206,6 +285,17 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
         record = authenticated;
         pendingSockets.delete(socket);
         lifecycleState = authenticated.state;
+        deps.v1?.attach(
+          {
+            participantId: authenticated.context.actorId,
+            matchId: authenticated.context.matchId,
+            connectionId: authenticated.context.connectionId,
+            send: (serializedEnvelope) => {
+              if (socket.readyState === 1) socket.send(serializedEnvelope);
+            },
+          },
+          now(),
+        );
       })
       .catch(() => {
         if (lifecycleState !== 'authenticating') return;
@@ -241,6 +331,7 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
       for (const socket of pendingSockets) closeWithCode(socket, 1001, { code: 'SERVER_BUSY' }, deps.logger);
       pendingSockets.clear();
       registry.closeAll();
+      deps.v1?.close?.();
     },
   };
 }

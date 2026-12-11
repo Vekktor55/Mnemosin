@@ -5,8 +5,10 @@
  * chat/GM) удалены вместе с legacy-каталогом. Сторы обновляются только отсюда
  * (connectionStore) и из GameWorld (gameStore) — см. stores/connection.js.
  */
+import type { V1ClientMessageType } from '@mnemosin/contracts';
+
 import { wsUrl } from './net/url.js';
-import { WSClient, IDLE_SNAPSHOT, type ConnectionSnapshot } from './net/ws-client.js';
+import { WSClient, IDLE_SNAPSHOT, type ConnectionSnapshot, type WsV1ClientPayload } from './net/ws-client.js';
 import { GameWorld } from './game-world/GameWorld.js';
 import { GridProjection } from './game-world/projection/GridProjection.js';
 import { PixiRenderer } from './game-world/pixi/PixiRenderer.js';
@@ -14,6 +16,7 @@ import { loadFloorVisuals } from './game-world/room/floor-visuals.js';
 import { parseNetworkProfile } from './game-world/net/profile.js';
 import { connectionStore } from './stores/connection.js';
 import { gameStore, EMPTY_GAME_HUD } from './stores/game.js';
+import { clearV1Feedback, handleV1Message, resetV1State, setV1Error } from './stores/v1.js';
 import { clearIdentity, purgeTokensFromLocalStorage, type ClientIdentity } from './lib/privacy.js';
 
 let client: WSClient | null = null;
@@ -28,12 +31,14 @@ export interface StartGameOptions {
 export function startGame(options: StartGameOptions): () => void {
   teardownGame();
   purgeTokensFromLocalStorage();
+  resetV1State();
 
   const ws = new WSClient({
     url: wsUrl(),
     token: options.identity.token,
     networkProfile: parseNetworkProfile(netProfileParam()),
     onStatus: (snapshot: ConnectionSnapshot) => connectionStore.set(snapshot),
+    onV1Message: handleV1Message,
   });
   client = ws;
   // PROTOTYPE-ONLY: параметры клиентской проекции зеркалят серверный HOT config.
@@ -78,6 +83,19 @@ export function teardownGame(): void {
   }
   connectionStore.set(IDLE_SNAPSHOT);
   gameStore.set(EMPTY_GAME_HUD);
+  resetV1State();
+}
+
+/** UI отправляет только намерение; серверная проекция остаётся единственным источником состояния. */
+export function sendV1Command<T extends V1ClientMessageType>(type: T, payload: WsV1ClientPayload<T>): boolean {
+  const ws = client;
+  if (ws === null || !ws.isReady()) {
+    setV1Error('v1_not_connected');
+    return false;
+  }
+  clearV1Feedback();
+  ws.sendV1(type, payload);
+  return true;
 }
 
 export function reconnectNow(): void {

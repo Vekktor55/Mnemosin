@@ -13,7 +13,9 @@ import {
   PerceptionActionLabelSubstitutionPayloadSchema,
   PerceptionTerminalDataShiftPayloadSchema,
 } from './v1-perception.js';
-import { V1TerminalSummarySchema } from './v1-devices.js';
+import { V1ProtocolCardSchema, V1TerminalSummarySchema } from './v1-devices.js';
+import { V1MatchStateEventSchema } from './v1-views.js';
+import { WsErrorPayloadSchema } from '../transport/realtime.js';
 
 /**
  * Планируемые сообщения прототипа v1 (`docs/NETWORK_PROTOCOL.md` §27).
@@ -87,6 +89,24 @@ export const V1ItemTransferCommandSchema = z
   })
   .strict();
 export type V1ItemTransferCommand = z.infer<typeof V1ItemTransferCommandSchema>;
+
+/** Ответ получателя на двустороннюю передачу активного предмета. */
+export const V1ItemTransferResponseCommandSchema = z
+  .object({
+    transferId: z.string().min(1).max(60),
+    accept: z.boolean(),
+  })
+  .strict();
+export type V1ItemTransferResponseCommand = z.infer<typeof V1ItemTransferResponseCommandSchema>;
+
+/** Применение шприца из собственного активного слота к ближайшей цели. */
+export const V1SyringeInjectCommandSchema = z
+  .object({
+    targetParticipantId: ParticipantId,
+    syringeId: z.string().min(1).max(60),
+  })
+  .strict();
+export type V1SyringeInjectCommand = z.infer<typeof V1SyringeInjectCommandSchema>;
 
 export const V1ItemInsertCommandSchema = z
   .object({
@@ -231,6 +251,21 @@ export type V1PerceptionDistortionEvent = z.infer<typeof V1PerceptionDistortionE
 export const V1TerminalSummaryEventSchema = V1TerminalSummarySchema;
 export type V1TerminalSummaryEvent = z.infer<typeof V1TerminalSummaryEventSchema>;
 
+/** Приватная карточка протокола, выданная после завершения чтения стенда. */
+export const V1ProtocolCardEventSchema = V1ProtocolCardSchema;
+export type V1ProtocolCardEvent = z.infer<typeof V1ProtocolCardEventSchema>;
+
+export const V1InjectionResultEventSchema = z
+  .object({
+    outcome: z.enum(['injected', 'rejected']),
+    reason: z.string().min(1).max(120).optional(),
+  })
+  .strict();
+export type V1InjectionResultEvent = z.infer<typeof V1InjectionResultEventSchema>;
+
+export const V1MatchErrorEventSchema = WsErrorPayloadSchema;
+export type V1MatchErrorEvent = z.infer<typeof V1MatchErrorEventSchema>;
+
 export const V1AirlockStateEventSchema = z
   .object({
     phase: V1MatchPhaseSchema,
@@ -266,6 +301,8 @@ export const V1ClientPayloadSchemas = {
   'scene:hold:cancel': V1HoldCancelCommandSchema,
   'scene:item:pickup': V1ItemPickupCommandSchema,
   'scene:item:transfer': V1ItemTransferCommandSchema,
+  'scene:item:transfer:respond': V1ItemTransferResponseCommandSchema,
+  'scene:syringe:inject': V1SyringeInjectCommandSchema,
   'scene:item:insert': V1ItemInsertCommandSchema,
   'scene:scan:start': V1ScanStartCommandSchema,
   'scene:terminal:read': V1TerminalReadCommandSchema,
@@ -284,6 +321,10 @@ export const V1ServerPayloadSchemas = {
   'scene:scan:result': V1ScanResultEventSchema,
   'scene:perception:distort': V1PerceptionDistortionEventSchema,
   'scene:terminal:summary': V1TerminalSummaryEventSchema,
+  'scene:protocol:card': V1ProtocolCardEventSchema,
+  'scene:syringe:result': V1InjectionResultEventSchema,
+  'match:v1:state': V1MatchStateEventSchema,
+  'match:v1:error': V1MatchErrorEventSchema,
   'match:airlock:state': V1AirlockStateEventSchema,
   'match:airlock:result': V1AirlockResultEventSchema,
   'match:postgame:guess:ack': V1PostgameGuessAckEventSchema,
@@ -311,6 +352,8 @@ export const V1ClientEnvelopeSchema = z.discriminatedUnion('type', [
   v1Envelope('scene:hold:cancel', V1ClientPayloadSchemas['scene:hold:cancel']),
   v1Envelope('scene:item:pickup', V1ClientPayloadSchemas['scene:item:pickup']),
   v1Envelope('scene:item:transfer', V1ClientPayloadSchemas['scene:item:transfer']),
+  v1Envelope('scene:item:transfer:respond', V1ClientPayloadSchemas['scene:item:transfer:respond']),
+  v1Envelope('scene:syringe:inject', V1ClientPayloadSchemas['scene:syringe:inject']),
   v1Envelope('scene:item:insert', V1ClientPayloadSchemas['scene:item:insert']),
   v1Envelope('scene:scan:start', V1ClientPayloadSchemas['scene:scan:start']),
   v1Envelope('scene:terminal:read', V1ClientPayloadSchemas['scene:terminal:read']),
@@ -330,6 +373,10 @@ export const V1ServerEnvelopeSchema = z.discriminatedUnion('type', [
   v1Envelope('scene:scan:result', V1ServerPayloadSchemas['scene:scan:result']),
   v1Envelope('scene:perception:distort', V1ServerPayloadSchemas['scene:perception:distort']),
   v1Envelope('scene:terminal:summary', V1ServerPayloadSchemas['scene:terminal:summary']),
+  v1Envelope('scene:protocol:card', V1ServerPayloadSchemas['scene:protocol:card']),
+  v1Envelope('scene:syringe:result', V1ServerPayloadSchemas['scene:syringe:result']),
+  v1Envelope('match:v1:state', V1ServerPayloadSchemas['match:v1:state']),
+  v1Envelope('match:v1:error', V1ServerPayloadSchemas['match:v1:error']),
   v1Envelope('match:airlock:state', V1ServerPayloadSchemas['match:airlock:state']),
   v1Envelope('match:airlock:result', V1ServerPayloadSchemas['match:airlock:result']),
   v1Envelope('match:postgame:guess:ack', V1ServerPayloadSchemas['match:postgame:guess:ack']),

@@ -6,6 +6,7 @@
   import { gameStore } from '../stores/index.js';
   import { startGame } from '../app-context.js';
   import type { ClientIdentity } from '../lib/privacy.js';
+  import V1Hud from '../components/v1/V1Hud.svelte';
 
   interface Props {
     identity: ClientIdentity;
@@ -25,7 +26,10 @@
 </script>
 
 <div class="visual-panel" data-testid="visual-panel">
-  <div class="game-stage" bind:this={canvasHost} data-testid="game-stage"></div>
+  <div class="play-area">
+    <div class="game-stage" bind:this={canvasHost} data-testid="game-stage"></div>
+    <V1Hud />
+  </div>
   <footer class="game-hud" data-testid="game-hud">
     <span class="hud-item">FPS {hud.fps}</span>
     <span class="hud-item">frame {hud.frameTimeMs} ms</span>
@@ -42,9 +46,14 @@
     flex: 1;
     min-height: 0;
   }
-  .game-stage {
-    flex: 1;
+  .play-area {
     position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+  .game-stage {
+    position: absolute;
+    inset: 0;
     min-height: 0;
     background: #0a0a10;
   }

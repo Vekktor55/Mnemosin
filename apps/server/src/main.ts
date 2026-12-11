@@ -11,6 +11,7 @@ import { createLogger } from '@mnemosin/logging';
 import { bootstrapDatabase } from '@mnemosin/database';
 import { buildApp } from './app.js';
 import { resolveProjectRoot } from './project-root.js';
+import { loadV1RuntimeConfig } from './v1-config.js';
 
 /**
  * Точка входа (промпт 1.1, критерий A1.1).
@@ -27,6 +28,7 @@ import { resolveProjectRoot } from './project-root.js';
 async function main(): Promise<void> {
   const root = resolveProjectRoot();
   const config = loadConfigOrExit({ cwd: root, version: readPackageVersion(root) });
+  const v1RuntimeConfig = loadV1RuntimeConfig(root);
   const logger = createLogger({ config, name: 'mnemosin' });
 
   process.on('unhandledRejection', (reason) => {
@@ -90,6 +92,16 @@ async function main(): Promise<void> {
           spawnPointId: floor.spawnPointIds[index] ?? floor.spawnPointIds[0] ?? 'player-1',
         })),
         matchId: prototypeMatchId,
+        ...(floor.manifest === null
+          ? {}
+          : {
+              v1: {
+                manifests: [floor.manifest],
+                config: v1RuntimeConfig,
+                onError: (cause: unknown) =>
+                  logger.error({ err: cause, event: 'v1_session_failed' }, 'v1_session_failed'),
+              },
+            }),
         serverVersion: config.version,
         contractsVersion: CONTRACTS_VERSION,
         limits: prototypeRealtimeLimits(config.limits),

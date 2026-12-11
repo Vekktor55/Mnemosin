@@ -17,6 +17,7 @@ import {
   type WsColdSceneSnapshot,
   type WsStaticScene,
 } from '@mnemosin/gateway-ws';
+import { V1Session, type V1SessionOptions } from './v1-session.js';
 
 /** PROTOTYPE-ONLY: P04 movement tuning; не клиентский сетевой контракт и не баланс. */
 export const PROTOTYPE_HOT_RUNTIME_CONFIG: HotRuntimeConfig = Object.freeze({
@@ -142,7 +143,7 @@ export function prototypeRealtimeLimits(
   };
 }
 
-export interface PrototypeWsOptions extends Omit<WsGatewayDeps, 'hot' | 'scene' | 'limits'> {
+export interface PrototypeWsOptions extends Omit<WsGatewayDeps, 'hot' | 'scene' | 'limits' | 'v1'> {
   readonly pack: SpatialWorldPack;
   readonly players: readonly PrototypeHotPlayer[];
   readonly limits?: Partial<RealtimeNetworkConfig>;
@@ -153,6 +154,8 @@ export interface PrototypeWsOptions extends Omit<WsGatewayDeps, 'hot' | 'scene' 
    */
   readonly matchId?: MatchId;
   readonly worldEpoch?: WorldEpoch;
+  /** Отдельный A5-порт; отсутствие опции сохраняет прежний P04–P06 gateway. */
+  readonly v1?: Omit<V1SessionOptions, 'matchId' | 'players'>;
 }
 
 export function createPrototypeWsGateway(
@@ -162,9 +165,28 @@ export function createPrototypeWsGateway(
     ...(options.matchId !== undefined ? { matchId: options.matchId } : {}),
     ...(options.worldEpoch !== undefined ? { worldEpoch: options.worldEpoch } : {}),
   });
+  const { v1: v1Options, ...gatewayOptions } = options;
+  const v1 =
+    v1Options === undefined
+      ? undefined
+      : new V1Session({
+          ...v1Options,
+          matchId: hot.matchId,
+          players: options.players.map((player) => {
+            const hotPlayer = hot.runtime
+              .getState()
+              .players.find((candidate) => candidate.participantId === player.participantId);
+            if (hotPlayer === undefined) throw new Error(`Missing HOT spawn for ${player.participantId}`);
+            return {
+              participantId: player.participantId,
+              position: { x: hotPlayer.position.x, y: hotPlayer.position.y },
+            };
+          }),
+        });
   return {
-    ...options,
+    ...gatewayOptions,
     hot,
+    ...(v1 === undefined ? {} : { v1 }),
     scene: prototypeStaticScene(options.pack),
     limits: realtimeNetworkConfig(options.limits),
   };

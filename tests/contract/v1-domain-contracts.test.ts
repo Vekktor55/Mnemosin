@@ -392,7 +392,7 @@ describe('A1.2 · цикл матча, шлюз и пост-матч', () => {
 });
 
 describe('A1.2 · планируемые v1-сообщения', () => {
-  it('клиентский каталог v1: 10 команд', () => {
+  it('клиентский каталог v1: 12 команд', () => {
     const parsed = V1ClientEnvelopeSchema.parse({
       protocolVersion: 'v1',
       schemaVersion: 1,
@@ -404,7 +404,7 @@ describe('A1.2 · планируемые v1-сообщения', () => {
     expect(V1ClientEnvelopeSchema.safeParse({ ...parsed, type: 'scene:hold:unknown' }).success).toBe(false);
   });
 
-  it('серверный каталог v1: 12 событий', () => {
+  it('серверный каталог v1: 17 событий', () => {
     const parsed = V1ServerEnvelopeSchema.parse({
       protocolVersion: 'v1',
       schemaVersion: 1,
@@ -488,8 +488,8 @@ describe('A1.2 · приватность на уровне схем', () => {
 });
 
 describe('A1.2 · отсутствие регрессий по активным контрактам', () => {
-  it('CONTRACTS_VERSION поднят до 1.4.1 (A1.2 → A2 → 1-й этаж)', () => {
-    expect(CONTRACTS_VERSION).toBe('1.4.1');
+  it('CONTRACTS_VERSION поднят до 1.5.0 (A5 realtime DTO)', () => {
+    expect(CONTRACTS_VERSION).toBe('1.5.0');
   });
 
   it('SpatialWorldPackSchema по-прежнему принимает фикстуру P03', () => {
