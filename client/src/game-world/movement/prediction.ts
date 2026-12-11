@@ -8,7 +8,7 @@
  * серверную позицию — это проверяет тест и архитектурная граница.
  */
 import type { MovementInput, WorldPosition } from '@mnemosin/contracts';
-import { resolveClientMovement, COLLISION_RADIUS } from '../collision.js';
+import { resolveClientMovement, COLLISION_RADIUS, getCollisionWorld } from '../collision.js';
 
 export interface ClientPredictionConfig {
   /** PROTOTYPE-ONLY: скорость (cells/s); зеркало серверного HOT config. */
@@ -80,8 +80,7 @@ export class ClientPrediction {
       dx,
       dy,
       COLLISION_RADIUS,
-      // @ts-expect-error — collision world задаётся глобально через setCollisionWorld
-      typeof getCollisionWorld === 'function' ? getCollisionWorld() : null,
+      getCollisionWorld(),
     );
 
     if (result) {
@@ -99,16 +98,51 @@ export class ClientPrediction {
   /**
    * Reconciliation: установить серверную authoritative позицию, удалить
    * подтверждённые inputs (sequence ≤ lastProcessedInputSequence) и переиграть
-   * неподтверждённые поверх baseline. Коррекция — быстрый snap, без сглаживания
-   * через стены/двери (NETWORK_PROTOCOL.md §8.3).
+   * неподтверждённые поверх baseline через ту же collision-функцию, что advance.
    */
   reconcile(ack: PredictionReconcile): void {
-    this.authoritative = { x: ack.authoritativePosition.x, y: ack.authoritativePosition.y };
+    this.authoritative = {
+      x: ack.authoritativePosition.x,
+      y: ack.authoritativePosition.y,
+    };
+
     const cutoff = ack.lastProcessedInputSequence;
     while (this.unacked.length > 0 && (this.unacked[0]?.inputSequence ?? Number.POSITIVE_INFINITY) <= cutoff) {
       this.unacked.shift();
     }
-    this.recomputePredicted();
+
+    // Переигрываем неподтверждённые инпуты С коллизиями (resolveClientMovement),
+    // чтобы reconciliation не двигал игрока сквозь стены
+    this.recomputePredictedWithCollisions();
+  }
+
+  /**
+   * Пересчитывает predicted позицию, переигрывая все неподтверждённые инпуты
+   * через resolveClientMovement (с коллизиями), а не просто складывая векторы.
+   * Это критично для предотвращения рассинхрона при упирании в стены.
+   */
+  private recomputePredictedWithCollisions(): void {
+    let position = { x: this.authoritative.x, y: this.authoritative.y };
+    for (const input of this.unacked) {
+      const dir = input.direction;
+      const step = this.speed * this.fixedDt;
+      const dx = dir.directionX * step;
+      const dy = dir.directionY * step;
+
+      // Используем resolveClientMovement для каждого неподтверждённого инпута
+      const result = resolveClientMovement(position.x, position.y, dx, dy, COLLISION_RADIUS, getCollisionWorld());
+
+      if (result) {
+        position = { x: result.x, y: result.y };
+      } else {
+        // Fallback если коллизионный мир не инициализирован
+        position = {
+          x: position.x + dir.directionX * step,
+          y: position.y + dir.directionY * step,
+        };
+      }
+    }
+    this.predicted = position;
   }
 
   /** Сброс при reconnect: старые inputs никогда не переигрываются. */
@@ -126,17 +160,5 @@ export class ClientPrediction {
       pendingCount: this.unacked.length,
       nextInputSequence: this.nextSequence,
     };
-  }
-
-  private recomputePredicted(): void {
-    let position = { x: this.authoritative.x, y: this.authoritative.y };
-    for (const input of this.unacked) {
-      const dir = input.direction;
-      position = {
-        x: position.x + dir.directionX * this.speed * this.fixedDt,
-        y: position.y + dir.directionY * this.speed * this.fixedDt,
-      };
-    }
-    this.predicted = position;
   }
 }

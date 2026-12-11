@@ -385,6 +385,7 @@ const ROOM_LIGHT_FRAG = `
 
 interface PlayerSprite {
   readonly sprite: Sprite;
+  readonly shadow: Graphics;
   dir: number; // индекс направления в HERO_SHEET.dirs (S,W,N,E)
   moving: boolean;
   t: number; // накопленное время текущего трека, с
@@ -406,6 +407,7 @@ export class PixiRenderer {
   private readonly players = new Map<string, PlayerSprite>();
   private readonly sceneObjectSprites: Graphics[] = [];
   private tracks: CharacterTrack[] | null = null;
+  private readonly playerFootAnchors = new WeakMap<Texture, number>();
   private lastRenderAt = 0;
   private elapsedSec = 0;
 
@@ -530,11 +532,21 @@ export class PixiRenderer {
     if (own) this.ownPlayerPosition = position;
     let entry = this.players.get(participantId);
     if (entry === undefined) {
+      // Contact shadow (ellipse under feet) - drawn first, so it renders under the character
+      const shadow = new Graphics();
+      shadow.roundPixels = true;
+      const shadowWidth = PLAYER_SIZE * 0.6 * tileWidth; // slightly narrower than character
+      const shadowHeight = shadowWidth * 0.35; // elliptical shadow
+      shadow.ellipse(0, 0, shadowWidth / 2, shadowHeight / 2);
+      shadow.fill({ color: 0x000000, alpha: 0.35 }); // semi-transparent black ellipse
+      this.world?.addChild(shadow);
+
       const sprite = new Sprite();
       sprite.roundPixels = true;
       this.world?.addChild(sprite);
       entry = {
         sprite,
+        shadow,
         dir: 0,
         moving: false,
         t: 0,
@@ -567,7 +579,7 @@ export class PixiRenderer {
       const tex = this.frameAt(track, entry.t, this.fpsFor(entry), !entry.moving);
       entry.sprite.scale.set(1, 1); // сброс масштаба fallback-прямоугольника
       entry.sprite.texture = tex;
-      entry.sprite.anchor.set(HERO_SHEET.anchor.x, HERO_SHEET.anchor.y);
+      this.syncPlayerFootAnchor(entry, tex);
       entry.sprite.tint = own ? 0xffffff : PLAYER_REMOTE_TINT;
       entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
       this.syncPlayerFrameUV(entry, tex);
@@ -579,9 +591,13 @@ export class PixiRenderer {
       entry.sprite.anchor.set(0.5, 1); // нижняя кромка = точка контакта с полом
       entry.sprite.tint = own ? PLAYER_OWN_COLOR : PLAYER_REMOTE_COLOR;
     }
-    entry.sprite.position.set(...this.toPositionArgs(this.projection.worldToScreen(position)));
+    const screen = this.projection.worldToScreen(position);
+    entry.sprite.position.set(...this.toPositionArgs(screen));
     // zIndex = worldY * 100 для корректной Y-сортировки с южными стенами
     entry.sprite.zIndex = Math.round(position.y * 100);
+    // The bottom opaque pixel and the shadow share exactly the same screenY.
+    entry.shadow.position.set(...this.toPositionArgs(screen));
+    entry.shadow.zIndex = entry.sprite.zIndex - 1;
   }
 
   removePlayer(participantId: string): void {
@@ -590,6 +606,7 @@ export class PixiRenderer {
     entry.sprite.filters = null;
     entry.lightFilter = null;
     entry.charUniforms = null;
+    entry.shadow.destroy();
     entry.sprite.destroy();
     this.players.delete(participantId);
   }
@@ -599,6 +616,7 @@ export class PixiRenderer {
       entry.sprite.filters = null;
       entry.lightFilter = null;
       entry.charUniforms = null;
+      entry.shadow.destroy();
       entry.sprite.destroy();
     }
     this.players.clear();
@@ -624,6 +642,7 @@ export class PixiRenderer {
         entry.t += dt;
         const tex = this.frameAt(track, entry.t, this.fpsFor(entry), !entry.moving);
         entry.sprite.texture = tex;
+        this.syncPlayerFootAnchor(entry, tex);
         this.syncPlayerFrameUV(entry, tex);
       }
     }
@@ -897,18 +916,21 @@ export class PixiRenderer {
       const rowsPerDir = rowsPerWalk + rowsPerIdle;
 
       this.tracks = dirs.map((_, d) => {
-        const cut = (startRow: number, count: number): Texture[] =>
+        const cut = (startRow: number, count: number, maxOpaqueY: readonly number[]): Texture[] =>
           Array.from({ length: count }, (_, i) => {
             const c = i % cols;
             const r = startRow + Math.floor(i / cols);
-            return new Texture({
+            const frame = new Texture({
               source: texture.source,
               frame: new Rectangle(c * frameW, r * frameH, frameW, frameH),
             });
+            const bottom = maxOpaqueY[i];
+            if (bottom !== undefined) this.playerFootAnchors.set(frame, (bottom + 1) / frameH);
+            return frame;
           });
         const baseRow = d * rowsPerDir;
-        const walk = cut(baseRow, walkFrames);
-        let idle = cut(baseRow + rowsPerWalk, idleFrames);
+        const walk = cut(baseRow, walkFrames, HERO_SHEET.walkMaxOpaqueY);
+        let idle = cut(baseRow + rowsPerWalk, idleFrames, HERO_SHEET.idleMaxOpaqueY);
         const firstWalk = walk[0];
         if (idle.length === 0 && firstWalk !== undefined) idle = [firstWalk];
         return { walk: walk.length > 0 ? walk : idle, idle };
@@ -1007,6 +1029,16 @@ export class PixiRenderer {
 
     entry.lightFilter = filter;
     entry.charUniforms = filter.resources.charUniforms as UniformGroup;
+  }
+
+  /** Привязывает нижний непрозрачный пиксель кадра к мировой точке ног. */
+  private syncPlayerFootAnchor(entry: PlayerSprite, tex: Texture): void {
+    const anchorY = this.playerFootAnchors.get(tex) ?? HERO_SHEET.anchor.y;
+    entry.sprite.anchor.set(HERO_SHEET.anchor.x, anchorY);
+    const uniforms = entry.charUniforms;
+    if (uniforms === null || uniforms.uniforms.uAnchorY === anchorY) return;
+    uniforms.uniforms.uAnchorY = anchorY;
+    uniforms.update();
   }
 
   /** Синхронизирует UV-прямоугольник текущего кадра анимации для карт Normal и AO. */
