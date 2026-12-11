@@ -169,12 +169,11 @@ export class GameWorld {
       if (visuals.collisionWorld) {
         setCollisionWorld(visuals.collisionWorld);
       }
-      // Инициализируем renderer с canvas parent (если есть)
-      // Здесь we assume parent is passed via options or we use a default
-      // For now, renderer.init is called with parent from options
+      // Инициализируем renderer с canvas parent
+      await this.renderer.init(this.parent);
     } else {
       // P03-fallback: baked-комната без клиентских коллизий
-      // Note: renderer.init will be called with parent from options
+      await this.renderer.init(this.parent);
     }
 
     this.rendererReady = true;
