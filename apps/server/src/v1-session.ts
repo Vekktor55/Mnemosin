@@ -4,10 +4,14 @@ import {
   AppError,
   MessageId,
   V1ServerEnvelopeSchema,
+  type FloorAnchor,
   type FloorManifest,
+  type FloorZone,
   type MatchId,
   type ParticipantId,
+  type V1ActiveSlot,
   type V1ClientEnvelope,
+  type V1HiddenSlot,
   type V1HoldKind,
   type V1Role,
   type V1ServerEnvelope,
@@ -86,12 +90,20 @@ export class V1Session implements WsV1MatchPort {
   private readonly config: V1RuntimeConfig;
   private readonly idGenerator: () => string;
   private readonly onError: ((error: unknown) => void) | undefined;
+  private readonly publishThrottleMs: number;
   private readonly attachments = new Map<ParticipantId, WsV1Attachment>();
   private readonly pendingProtocolReads = new Map<ParticipantId, PendingProtocolRead>();
   private readonly scanCompletions: V1ScanCompletion[] = [];
   private started = false;
   private lastNowMs: number | null = null;
   private currentFloorIndex = 1;
+  /** Сериализуемые копии якорей и зон текущего этажа: пересобираются только при смене этажа. */
+  private cachedFloorIndex: number | null = null;
+  private cachedAnchors: readonly FloorAnchor[] = [];
+  private cachedZones: readonly FloorZone[] = [];
+  /** Подпись опубликованного состояния: позволяет отличать «ничего не изменилось» от тика. */
+  private lastPublishedSignature: string | null = null;
+  private lastPublishedAtMs = 0;
 
   constructor(options: V1SessionOptions) {
     this.matchId = options.matchId;
@@ -99,6 +111,7 @@ export class V1Session implements WsV1MatchPort {
     this.manifests = prototypeFloorManifests(options.manifests, this.config.match.totalFloors);
     this.idGenerator = options.idGenerator ?? randomUUID;
     this.onError = options.onError;
+    this.publishThrottleMs = this.config.realtime.publishThrottleMs;
     const participantIds = options.players.map((player) => player.participantId);
     const rng = createSeededRng(this.config.roleSeed);
     const assigned = options.roles === undefined ? assignV1Roles(participantIds, rng).roles : null;
@@ -135,19 +148,29 @@ export class V1Session implements WsV1MatchPort {
   }
 
   attach(attachment: WsV1Attachment, nowMs: number): void {
-    this.attachments.set(attachment.participantId, attachment);
+    // Чужая сессия или неизвестный участник не попадают в рассылку: иначе такой
+    // сокет получал бы проекции матча, к которому не принадлежит.
     if (attachment.matchId !== this.matchId || !this.isKnownParticipant(attachment.participantId)) {
-      this.sendError(attachment.participantId, 'MATCH_MEMBERSHIP_REQUIRED', 'v1.membership_required', false);
+      this.sendErrorTo(attachment, 'MATCH_MEMBERSHIP_REQUIRED', 'v1.membership_required', false);
       return;
     }
+    this.attachments.set(attachment.participantId, attachment);
     const now = this.ensureStarted(nowMs);
     this.publishParticipant(attachment, now);
+    this.markPublished(now);
   }
 
   detach(participantId: ParticipantId, connectionId: string): void {
-    if (this.attachments.get(participantId)?.connectionId === connectionId) {
-      this.attachments.delete(participantId);
+    const attachment = this.attachments.get(participantId);
+    if (attachment?.connectionId !== connectionId) return;
+    this.attachments.delete(participantId);
+    // Обрыв связи не должен «дотягивать» удержание до 100%: активный hold отменяется сразу.
+    if (this.mechanics.getWorldState().holds.has(participantId)) {
+      this.mechanics.cancelHold(participantId);
+      this.pendingProtocolReads.delete(participantId);
     }
+    // Публичный список удержаний изменился — остальным участникам нужно обновление.
+    this.publishAll(this.lastNowMs ?? Date.now());
   }
 
   receive(participantId: ParticipantId, message: V1ClientEnvelope, nowMs: number): void {
@@ -185,6 +208,7 @@ export class V1Session implements WsV1MatchPort {
       this.mechanics.startFloor(floorIndex, now);
       this.perception.onFloorChanged();
       this.pendingProtocolReads.clear();
+      this.refreshFloorCache(floorIndex);
     }
     this.mechanics.tick(now);
     this.scanCompletions.push(...this.mechanics.drainScanCompletions());
@@ -193,7 +217,13 @@ export class V1Session implements WsV1MatchPort {
     }
     this.mechanics.drainLocalAudioEvents();
     this.completeProtocolReads();
-    this.publishAll(now);
+
+    // Шторм `match:v1:state` на каждом тике запрещён: публикуем только при реальном
+    // изменении состояния либо троттлингом 5 Гц, когда идёт активный hold/scan.
+    const signature = this.computeStateSignature();
+    const changed = signature !== this.lastPublishedSignature;
+    const throttled = this.hasActiveHoldOrScan() && now - this.lastPublishedAtMs >= this.publishThrottleMs;
+    if (changed || throttled) this.publishAll(now);
   }
 
   close(): void {
@@ -355,11 +385,12 @@ export class V1Session implements WsV1MatchPort {
       throw new V1CommandRejected('out_of_contact_range');
     }
     const result = this.mechanics.injectSyringe(targetParticipantId, syringeId, nowMs);
+    // Отказ — это результат действия, а не ошибка протокола: клиент получает ровно
+    // одно сообщение `scene:syringe:result` без дублирующего `match:v1:error`.
     this.sendEvent(participantId, 'scene:syringe:result', {
       outcome: result.outcome,
       ...(result.reason === undefined ? {} : { reason: result.reason }),
     });
-    if (result.outcome === 'rejected') throw new V1CommandRejected(result.reason ?? 'injection_rejected');
   }
 
   private insertItem(participantId: ParticipantId, anchorId: string, itemId: string, nowMs: number): void {
@@ -465,6 +496,90 @@ export class V1Session implements WsV1MatchPort {
 
   private publishAll(nowMs: number): void {
     for (const attachment of [...this.attachments.values()]) this.publishParticipant(attachment, nowMs);
+    this.markPublished(nowMs);
+  }
+
+  /** Отметка факта публикации: базовая подпись состояния и время последней рассылки. */
+  private markPublished(nowMs: number): void {
+    this.lastPublishedSignature = this.computeStateSignature();
+    this.lastPublishedAtMs = nowMs;
+  }
+
+  /**
+   * Подпись значимых частей состояния.
+   *
+   * Включает только то, что меняет проекцию для клиента: фазу/этаж, статусы
+   * участников, удержания и сканы, симптомы, передачи, приборы, терминал и
+   * завершённые задачи. Прогресс удержания сюда не входит — он обновляется
+   * троттлингом, иначе подпись менялась бы на каждом тике.
+   */
+  private computeStateSignature(): string {
+    const matchState = this.lifecycle.getState();
+    const world = this.mechanics.getWorldState();
+    const participants = matchState.participants
+      .map((participant) => `${participant.participantId}:${participant.status}`)
+      .join(',');
+    const holds = [...world.holds.values()]
+      .map((hold) => `${hold.participantId}@${hold.anchorId}`)
+      .sort()
+      .join(',');
+    const scans = [...world.scans.values()]
+      .map((scan) => `${scan.scanId}:${scan.cancelled ? 'cancelled' : 'active'}`)
+      .join(',');
+    const symptoms = [...world.players.values()]
+      .map(
+        (player) =>
+          `${player.participantId}:${player.roleKnown ? '1' : '0'}:${player.symptomsActive ? '1' : '0'}:${slotKey(player.inventory.activeSlot)}:${slotKey(player.inventory.hiddenSlot)}`,
+      )
+      .join(',');
+    const distortions = [...world.players.keys()]
+      .map(
+        (participantId) =>
+          `${participantId}:${this.perception
+            .getFlags(participantId)
+            .map((flag) => flag.distortionId)
+            .join(',')}`,
+      )
+      .join(',');
+    const transfers = [...world.transfers.values()]
+      .map((transfer) => `${transfer.transferId}:${transfer.status}`)
+      .join(',');
+    return [
+      matchState.phase,
+      matchState.currentFloorIndex,
+      matchState.reachedAirlockParticipantIds.length,
+      participants,
+      holds,
+      scans,
+      symptoms,
+      distortions,
+      transfers,
+      world.purifier.status,
+      world.generator.status,
+      world.terminalLog.length,
+      world.completedTaskIds.size,
+      this.scanCompletions.length,
+    ].join('|');
+  }
+
+  /** Есть ли активное удержание или контактная проверка: только им нужен троттлинг. */
+  private hasActiveHoldOrScan(): boolean {
+    const world = this.mechanics.getWorldState();
+    if (world.holds.size > 0) return true;
+    return [...world.scans.values()].some((scan) => !scan.cancelled && scan.elapsedMs < scan.durationMs);
+  }
+
+  /** Кеш сериализуемых якорей и зон этажа: пересобирается только при смене этажа. */
+  private refreshFloorCache(floorIndex: number): void {
+    const manifest = this.manifests.find((candidate) => candidate.floorIndex === floorIndex) ?? this.manifests[0]!;
+    this.cachedFloorIndex = floorIndex;
+    this.cachedAnchors = manifest.anchors.map((anchor) => ({ ...anchor, cell: { ...anchor.cell } }));
+    this.cachedZones = manifest.zones.map((zone) => ({ ...zone, cells: zone.cells.map((cell) => ({ ...cell })) }));
+  }
+
+  private ensureFloorCache(floorIndex: number): void {
+    if (this.cachedFloorIndex === floorIndex) return;
+    this.refreshFloorCache(floorIndex);
   }
 
   /** Приватность до сериализации: каждый пакет строится заново для одного адресата. */
@@ -475,6 +590,7 @@ export class V1Session implements WsV1MatchPort {
     const participant = matchState.participants.find((candidate) => candidate.participantId === participantId);
     if (participant === undefined) return;
     try {
+      this.ensureFloorCache(matchState.currentFloorIndex);
       const projectionOptions = { terminal: null, hasGenerator: this.mechanics.currentFloorHasGenerator() } as const;
       const publicView = buildPublicView(world, matchState, projectionOptions);
       const playerView =
@@ -493,15 +609,14 @@ export class V1Session implements WsV1MatchPort {
         participant.status === 'observer'
           ? buildObserverView(world, matchState, participantId, projectionOptions)
           : null;
-      const manifest = this.currentManifest();
       const envelope = this.envelope('match:v1:state', {
         matchId: this.matchId,
         serverNowMs: nowMs,
         publicView,
         playerView,
         observerView,
-        anchors: manifest.anchors.map((anchor) => ({ ...anchor, cell: { ...anchor.cell } })),
-        zones: manifest.zones.map((zone) => ({ ...zone, cells: zone.cells.map((cell) => ({ ...cell })) })),
+        anchors: this.cachedAnchors,
+        zones: this.cachedZones,
         airlock: this.lifecycle.getPublicProjection().airlock,
       });
       attachment.send(JSON.stringify(envelope));
@@ -564,12 +679,33 @@ export class V1Session implements WsV1MatchPort {
     retryable: boolean,
     reason?: string,
   ): void {
-    this.sendEvent(participantId, 'match:v1:error', {
-      code,
-      messageKey,
-      retryable,
-      ...(reason === undefined ? {} : { details: { reason } }),
-    });
+    const attachment = this.attachments.get(participantId);
+    if (attachment === undefined) return;
+    this.sendErrorTo(attachment, code, messageKey, retryable, reason);
+  }
+
+  /** Ошибка уходит конкретному сокету: он может не входить в рассылку (отказ по членству). */
+  private sendErrorTo(
+    attachment: WsV1Attachment,
+    code: WsErrorCode,
+    messageKey: string,
+    retryable: boolean,
+    reason?: string,
+  ): void {
+    try {
+      attachment.send(
+        JSON.stringify(
+          this.envelope('match:v1:error', {
+            code,
+            messageKey,
+            retryable,
+            ...(reason === undefined ? {} : { details: { reason } }),
+          }),
+        ),
+      );
+    } catch (error) {
+      this.onError?.(error);
+    }
   }
 
   private sendEvent(participantId: ParticipantId, type: V1ServerMessageType, payload: unknown): void {
@@ -599,6 +735,7 @@ export class V1Session implements WsV1MatchPort {
       this.lifecycle.start(now);
       this.mechanics.startFloor(1, now);
       this.currentFloorIndex = 1;
+      this.refreshFloorCache(this.lifecycle.getState().currentFloorIndex);
     }
     this.lastNowMs = now;
     return now;
@@ -685,6 +822,22 @@ export function prototypeFloorManifests(
 
 function distance(a: V1WorldPosition, b: V1WorldPosition): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+/** Компактный ключ слота инвентаря: приватный факт, попадающий в playerView. */
+function slotKey(slot: V1ActiveSlot | V1HiddenSlot): string {
+  switch (slot.kind) {
+    case 'empty':
+      return 'empty';
+    case 'syringe':
+      return `syringe:${slot.syringeId}`;
+    case 'task_item':
+      return `task_item:${slot.itemId}`;
+    case 'neutralizer':
+      return `neutralizer:${slot.neutralizerId}`;
+    case 'evidence_capsule':
+      return `evidence:${slot.evidenceId}`;
+  }
 }
 
 function distanceToAnchor(position: V1WorldPosition, anchor: FloorManifest['anchors'][number]): number {

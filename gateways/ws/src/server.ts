@@ -291,7 +291,17 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
             matchId: authenticated.context.matchId,
             connectionId: authenticated.context.connectionId,
             send: (serializedEnvelope) => {
-              if (socket.readyState === 1) socket.send(serializedEnvelope);
+              if (socket.readyState !== 1) return;
+              // Медленный сокет не должен накапливать v1-кадры: при переполнении буфера
+              // кадр отбрасывается, как это делает HOT-очередь доставки.
+              if (isBackpressured(socket.bufferedAmount, deps.limits.maxBufferedBytes)) {
+                deps.logger?.warn(
+                  { connectionId: authenticated.context.connectionId, bufferedAmount: socket.bufferedAmount },
+                  'v1 state dropped: socket backpressured',
+                );
+                return;
+              }
+              socket.send(serializedEnvelope);
             },
           },
           now(),

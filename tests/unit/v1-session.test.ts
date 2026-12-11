@@ -92,6 +92,17 @@ function lastState(socket: TestSocket): Extract<V1ServerEnvelope, { type: 'match
   return state;
 }
 
+/** Количество кадров `match:v1:state` в наборе сырых строк. */
+function countStateFrames(frames: readonly string[]): number {
+  return frames
+    .map((raw) => V1ServerEnvelopeSchema.parse(JSON.parse(raw)))
+    .filter((message) => message.type === 'match:v1:state').length;
+}
+
+function countStates(socket: TestSocket): number {
+  return countStateFrames(socket.frames);
+}
+
 function command(type: V1ClientEnvelope['type'], payload: unknown): V1ClientEnvelope {
   return V1ClientEnvelopeSchema.parse({
     protocolVersion: 'v1',
@@ -287,5 +298,137 @@ describe('A5 V1Session: персональная рассылка и домен�
       (message): message is Extract<V1ServerEnvelope, { type: 'match:v1:error' }> => message.type === 'match:v1:error',
     );
     expect(errors.at(-1)?.payload.details?.reason).toBe('anchor_out_of_range');
+  });
+
+  it('не публикует состояние на пустых тиках и троттлит публикации при активном hold', () => {
+    const { session, sockets } = createSession();
+    const civilianSocket = socketOf(sockets, civilian);
+
+    const beforeIdle = countStates(civilianSocket);
+    for (let index = 1; index <= 10; index += 1) {
+      session.tick([], NOW_MS + index * 50);
+    }
+    // Ничего не изменилось — значит и публикаций быть не должно.
+    expect(countStates(civilianSocket) - beforeIdle).toBe(0);
+
+    session.receive(
+      civilian,
+      command('scene:hold:start', {
+        anchorId: 'anchor-task-read',
+        holdKind: 'generic_task',
+        clientSentAtMs: NOW_MS,
+      }),
+      NOW_MS + 500,
+    );
+    const beforeHold = countStates(civilianSocket);
+    for (let index = 1; index <= 10; index += 1) {
+      session.tick([hotState(civilian, PLAYER_POSITIONS[civilian])], NOW_MS + 500 + index * 50);
+    }
+    // 500 мс тиков при троттлинге 200 мс → публикации только на 200-й и 400-й мс.
+    expect(countStates(civilianSocket) - beforeHold).toBe(2);
+  });
+
+  it('отменяет активное удержание при отключении игрока', () => {
+    const { session } = createSession();
+
+    session.receive(
+      civilian,
+      command('scene:hold:start', {
+        anchorId: 'anchor-task-read',
+        holdKind: 'generic_task',
+        clientSentAtMs: NOW_MS,
+      }),
+      NOW_MS,
+    );
+    expect(session.mechanics.getWorldState().holds.has(civilian)).toBe(true);
+
+    session.detach(civilian, `connection-${civilian}`);
+
+    expect(session.mechanics.getWorldState().holds.has(civilian)).toBe(false);
+  });
+
+  it('отклоняет сокет с чужим матчем или неизвестным участником и не добавляет его в рассылку', () => {
+    const { session, sockets } = createSession();
+    const strangerId = ParticipantId.parse('00000000-0000-4000-8000-000000000399');
+    const foreignMatchId = MatchId.parse('00000000-0000-4000-8000-000000000398');
+    const strangerFrames: string[] = [];
+    const foreignFrames: string[] = [];
+
+    session.attach(
+      {
+        participantId: strangerId,
+        matchId,
+        connectionId: 'connection-stranger',
+        send: (serialized) => strangerFrames.push(serialized),
+      },
+      NOW_MS,
+    );
+    session.attach(
+      {
+        participantId: civilian,
+        matchId: foreignMatchId,
+        connectionId: 'connection-foreign',
+        send: (serialized) => foreignFrames.push(serialized),
+      },
+      NOW_MS,
+    );
+
+    const strangerErrors = strangerFrames
+      .map((raw) => V1ServerEnvelopeSchema.parse(JSON.parse(raw)))
+      .filter(
+        (message): message is Extract<V1ServerEnvelope, { type: 'match:v1:error' }> =>
+          message.type === 'match:v1:error',
+      );
+    expect(strangerErrors).toHaveLength(1);
+    expect(strangerErrors[0]?.payload.code).toBe('MATCH_MEMBERSHIP_REQUIRED');
+
+    const foreignErrors = foreignFrames
+      .map((raw) => V1ServerEnvelopeSchema.parse(JSON.parse(raw)))
+      .filter(
+        (message): message is Extract<V1ServerEnvelope, { type: 'match:v1:error' }> =>
+          message.type === 'match:v1:error',
+      );
+    expect(foreignErrors).toHaveLength(1);
+    expect(foreignErrors[0]?.payload.code).toBe('MATCH_MEMBERSHIP_REQUIRED');
+
+    // Отклонённые сокеты не получают проекций матча ни при какой последующей рассылке.
+    session.tick([], NOW_MS + 50);
+    expect(countStateFrames(strangerFrames)).toBe(0);
+    expect(countStateFrames(foreignFrames)).toBe(0);
+
+    // Легитимный участник продолжает получать состояние.
+    expect(countStates(socketOf(sockets, civilian))).toBeGreaterThan(0);
+  });
+
+  it('отправляет ровно один ответ на отказ инъекции, без дублирующей ошибки', () => {
+    const { session, sockets } = createSession();
+    const civilianPlayer = session.mechanics.getPlayer(civilian);
+    const targetPlayer = session.mechanics.getPlayer(traitor);
+    if (civilianPlayer === undefined || targetPlayer === undefined) throw new Error('Нет игроков для инъекции');
+
+    // Цель в контакте, но сервер не знает такого шприца → отказ в исходе действия.
+    targetPlayer.position = { x: 3, y: 4.5 };
+    civilianPlayer.inventory.activeSlot = { kind: 'syringe', syringeId: 'syringe-ghost' };
+
+    session.receive(
+      civilian,
+      command('scene:syringe:inject', {
+        targetParticipantId: traitor,
+        syringeId: 'syringe-ghost',
+      }),
+      NOW_MS,
+    );
+
+    const messages = parsed(socketOf(sockets, civilian));
+    const results = messages.filter(
+      (message): message is Extract<V1ServerEnvelope, { type: 'scene:syringe:result' }> =>
+        message.type === 'scene:syringe:result',
+    );
+    const errors = messages.filter(
+      (message): message is Extract<V1ServerEnvelope, { type: 'match:v1:error' }> => message.type === 'match:v1:error',
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]?.payload.outcome).toBe('rejected');
+    expect(errors).toHaveLength(0);
   });
 });

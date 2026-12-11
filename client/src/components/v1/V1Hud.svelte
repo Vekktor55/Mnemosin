@@ -67,6 +67,12 @@
     }
   });
 
+  $effect(() => {
+    // Сервер завершил удержание или отменил его (отход от якоря, обрыв связи):
+    // клиент больше не считает, что держит якорь, и не шлёт лишний `hold:cancel`.
+    if ((player?.hold ?? null) === null) heldAnchorId = null;
+  });
+
   onMount(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.code !== 'KeyE' || event.repeat || isEditableTarget(event.target)) return;
@@ -212,7 +218,11 @@
   function endHold(): void {
     const anchorId = heldAnchorId;
     heldAnchorId = null;
-    if (anchorId !== null) sendV1Command('scene:hold:cancel', { anchorId, reason: 'released' });
+    if (anchorId === null) return;
+    // Удержание уже завершено или отменено сервером — лишний `hold:cancel` вернул бы
+    // красную ошибку `hold_not_active`, поэтому отправляем его только для активного hold.
+    if (player?.hold?.anchorId !== anchorId) return;
+    sendV1Command('scene:hold:cancel', { anchorId, reason: 'released' });
   }
 
   function transferActiveItem(): void {

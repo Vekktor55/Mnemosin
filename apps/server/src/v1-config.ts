@@ -42,6 +42,12 @@ export const V1RuntimeConfigSchema = z
         generatorResetLabel: z.string().min(1).max(120),
       })
       .strict(),
+    realtime: z
+      .object({
+        /** Минимальный интервал между публикациями v1-состояния при активном hold/scan. */
+        publishThrottleMs: z.number().int().positive().max(5_000),
+      })
+      .strict(),
   })
   .strict();
 

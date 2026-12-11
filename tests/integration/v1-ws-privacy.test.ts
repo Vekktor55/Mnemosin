@@ -352,7 +352,13 @@ describe('A5 real WebSocket: персональный v1-канал и прив�
     );
     expect(traitorState.payload.playerView?.role).toBe('traitor');
 
-    // Даём игрокам время на публикацию кадров после действий.
+    // v1-состояние публикуется только по реальным изменениям (без шторма на тиках),
+    // поэтому провоцируем изменение у Мирного и дожидаемся его свежего кадра.
+    civilianClient.sendV1('scene:hold:start', {
+      anchorId: 'anchor-task-read',
+      holdKind: 'generic_task',
+      clientSentAtMs: Date.now(),
+    });
     await civilianClient.waitForV1(
       'match:v1:state',
       (message) => message.payload.serverNowMs > carrierWithFlag.payload.serverNowMs,
