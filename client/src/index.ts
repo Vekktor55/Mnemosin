@@ -57,6 +57,7 @@ export {
   isInsideOcclusionRect,
   resolveOccludedRoomIds,
   stepOcclusionAlpha,
+  computeWallSortY,
 } from './game-world/occlusion.js';
 export {
   FLOOR_1_MANIFEST_URL,
@@ -66,6 +67,16 @@ export {
   parseOcclusionWalls,
 } from './game-world/room/floor-visuals.js';
 export type { FloorProjectionCalibration, FloorVisualsPayload } from './game-world/room/floor-visuals.js';
+
+// --- Клиентская коллизия (чистый модуль, node-тестируемый)
+export {
+  COLLISION_RADIUS,
+  resolveClientMovement,
+  setCollisionWorld,
+  updatePortalState,
+  getCollisionWorld,
+} from './game-world/collision.js';
+export type { ClientCollisionWorld } from './game-world/collision.js';
 
 // --- P05-B: оркестратор сцены и его порты (node-тестируемы, без PixiJS)
 export { GameWorld } from './game-world/GameWorld.js';

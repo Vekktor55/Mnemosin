@@ -31,7 +31,7 @@
  *           visuals.occlusionWalls — конфиг прозрачности южных стен; все
  *           изменения обратно совместимы с прежними манифестами
  */
-export const CONTRACTS_VERSION = '1.4.0';
+export const CONTRACTS_VERSION = '1.4.1';
 
 // --- базовые
 export * from './ids.js';

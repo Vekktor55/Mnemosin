@@ -20,7 +20,7 @@ import { Application, Assets, Container, Filter, Graphics, Rectangle, Sprite, Te
 
 import { depthKey, depthTieBreak, GridProjection } from '../projection/GridProjection.js';
 import type { WorldPoint } from '../projection/GridProjection.js';
-import { OCCLUSION_FADE_MS, resolveOccludedRoomIds, stepOcclusionAlpha } from '../occlusion.js';
+import { OCCLUSION_FADE_MS, resolveOccludedRoomIds, stepOcclusionAlpha, computeWallSortY } from '../occlusion.js';
 import { OBLIQUE_ROOM } from '../room/oblique-room.js';
 import type { FloorVisualsPayload } from '../room/floor-visuals.js';
 // Требует client/src/game-world/character/hero-sheet.ts, созданный pack_sheet.py.
@@ -580,7 +580,8 @@ export class PixiRenderer {
       entry.sprite.tint = own ? PLAYER_OWN_COLOR : PLAYER_REMOTE_COLOR;
     }
     entry.sprite.position.set(...this.toPositionArgs(this.projection.worldToScreen(position)));
-    entry.sprite.zIndex = this.sortKey(position);
+    // zIndex = worldY * 100 для корректной Y-сортировки с южными стенами
+    entry.sprite.zIndex = Math.round(position.y * 100);
   }
 
   removePlayer(participantId: string): void {
@@ -1142,12 +1143,13 @@ export class PixiRenderer {
       this.backgroundSprite = sprite;
     }
 
-    // 4. Слой южных стен — ПОВЕРХ игроков (zIndex больше игровых сущностей).
+    // 4. Слой южных стен — в общем контейнере с игроками для правильной Y-сортировки.
     this.clearOcclusionLayer();
-    if (visuals.occlusionWalls.length > 0) {
+    if (visuals.occlusionWalls.length > 0 && this.world !== null) {
       const layer = new Container();
-      layer.zIndex = 100000;
-      world.addChild(layer);
+      // Не задаём layer.zIndex — стены и игроки будут в одном контейнере с sortableChildren = true
+      // zIndex будет вычисляться динамически на каждом кадре через computeWallSortY
+      this.world.addChild(layer);
       this.occlusionLayer = layer;
       for (const wall of visuals.occlusionWalls) {
         const texture = (await Assets.load(wall.texture)) as Texture;
@@ -1179,16 +1181,21 @@ export class PixiRenderer {
   /**
    * Плавная прозрачность южных стен: решает ТОЛЬКО позиция локального игрока.
    * Удалённые игроки на прозрачность не влияют.
+   * Также обновляет zIndex стен для корректной Y-сортировки с игроками.
    */
   private updateOcclusion(dtMs: number): void {
     if (this.occlusionSprites.size === 0) return;
     const own = this.ownPlayerPosition;
     const walls = [...this.occlusionSprites.values()].map((entry) => entry.wall);
     const occluded = own === null ? new Set<string>() : new Set(resolveOccludedRoomIds(own.x, own.y, walls));
+    const referenceX = own?.x ?? 0;
     for (const entry of this.occlusionSprites.values()) {
       const target = occluded.has(entry.wall.roomId) ? entry.wall.fadeAlpha : 1;
       entry.alpha = stepOcclusionAlpha(entry.alpha, target, dtMs, OCCLUSION_FADE_MS, entry.wall.fadeAlpha);
       entry.sprite.alpha = entry.alpha;
+      // Динамический zIndex для Y-сортировки: стена под игроком, если игрок по X над стеной
+      const sortY = computeWallSortY(entry.wall.triggerRects, referenceX);
+      entry.sprite.zIndex = Math.round(sortY * 100) + 1;
     }
   }
 

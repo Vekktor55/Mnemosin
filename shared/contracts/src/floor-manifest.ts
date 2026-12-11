@@ -321,11 +321,11 @@ export type FloorOcclusionRect = z.infer<typeof FloorOcclusionRectSchema>;
 export const FloorOcclusionWallSchema = z
   .object({
     /** Номер комнаты по планировке этажа. */
-    roomNum: z.number().int().positive(),
+    roomNum: z.number().int().positive().optional(),
     /** Идентификатор комнаты (латиница, как в Blender-экспорте). */
     roomId: z.string().min(1).max(60),
     /** Имя объекта стены в сцене Blender. */
-    wallObject: z.string().min(1).max(120),
+    wallObject: z.string().min(1).max(120).optional(),
     /** Путь к текстуре стены относительно корня клиента. */
     texture: z.string().min(1).max(200),
     /** Зоны, в которых стена становится прозрачной. */

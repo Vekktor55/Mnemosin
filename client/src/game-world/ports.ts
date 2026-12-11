@@ -53,6 +53,46 @@ export interface GameWorldWsPort {
 
 export interface GameWorldRendererPort {
   init(parent: GameWorldCanvasHost): Promise<void>;
+  setFloorVisuals(
+    visuals: {
+      albedoUrl: string | null;
+      normalUrl: string | null;
+      dataUrl: string | null;
+      projection: { tileWidth: number; tileDepth: number; originX: number; originY: number; elevationStep: number };
+      occlusionWalls: readonly {
+        texture: string;
+        roomId: string;
+        roomNum?: number | undefined;
+        wallObject?: string | undefined;
+        triggerRects: { minX: number; minY: number; maxX: number; maxY: number }[];
+        fadeAlpha: number;
+        offsetX?: number | undefined;
+        offsetY?: number | undefined;
+        width?: number | undefined;
+        height?: number | undefined;
+      }[];
+      collisionWorld?: {
+        bounds: { minGx: number; minGy: number; maxGx: number; maxGy: number };
+        cells: readonly { gx: number; gy: number; walkable: boolean; blocksVision?: boolean }[];
+        edges: readonly {
+          from: { gx: number; gy: number };
+          to: { gx: number; gy: number };
+          blocksMovement: boolean;
+          blocksVision?: boolean;
+          portalId?: string;
+        }[];
+        portals: readonly {
+          portalId: string;
+          kind: 'door' | 'passage' | 'airlock';
+          cells: readonly [{ gx: number; gy: number }, { gx: number; gy: number }];
+          stateObjectId?: string | undefined;
+          initialState?: 'open' | 'closed' | 'locked';
+          state?: 'open' | 'closed' | 'locked';
+        }[];
+      };
+      defaultCenter: { x: number; y: number };
+    } | null,
+  ): Promise<void>;
   setSceneObjects(objects: readonly SceneObject[]): void;
   setPlayer(participantId: string, position: WorldPoint, own: boolean): void;
   removePlayer(participantId: string): void;

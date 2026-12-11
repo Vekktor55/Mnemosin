@@ -488,8 +488,8 @@ describe('A1.2 · приватность на уровне схем', () => {
 });
 
 describe('A1.2 · отсутствие регрессий по активным контрактам', () => {
-  it('CONTRACTS_VERSION поднят до 1.4.0 (A1.2 → A2 → 1-й этаж)', () => {
-    expect(CONTRACTS_VERSION).toBe('1.4.0');
+  it('CONTRACTS_VERSION поднят до 1.4.1 (A1.2 → A2 → 1-й этаж)', () => {
+    expect(CONTRACTS_VERSION).toBe('1.4.1');
   });
 
   it('SpatialWorldPackSchema по-прежнему принимает фикстуру P03', () => {

@@ -1,5 +1,17 @@
 # @mnemosin/contracts — Change Log
 
+## 1.4.1 — 2026-12-11 (Трек B / Исправления визуальных багов этажа 1)
+
+### Changed (обратно совместимо)
+
+- `FloorOcclusionWallSchema`: поля `roomNum` и `wallObject` сделаны **опциональными** — конфиг прозрачности стен из Blender-экспорта (`floor-1-occlusion.json`) не содержит эти мета-поля; схема теперь принимает минимальный набор (`roomId`, `texture`, `triggerRects`, `fadeAlpha`, `offsetX`, `offsetY`, `width`, `height`, `fadeAlpha`). Это изменение **patch** (уточнение валидации без изменения формы существующих данных).
+- `FloorManifestSchema.portals.kind`: добавлено значение `'airlock'` (содержательный вид двери из Blender-экспорта); серверный адаптер `floorManifestToSpatialWorldPack` приводит его к `'door'`, набор World Pack не менялся.
+
+### Compatibility notes
+
+- Изменение **patch** (уточнение валидации): существующие манифесты и конфиги остаются валидными.
+- `CONTRACTS_VERSION` `1.4.0` → `1.4.1` (patch: уточнение валидации, существующие данные не изменились).
+
 Все изменения публичных контрактов фиксируются здесь. При любом изменении схем повышается версия набора публичных контрактов (`CONTRACTS_VERSION`), а не версия private workspace package.
 
 ## Versioning policy

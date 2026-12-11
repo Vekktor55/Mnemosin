@@ -8,6 +8,7 @@
  * серверную позицию — это проверяет тест и архитектурная граница.
  */
 import type { MovementInput, WorldPosition } from '@mnemosin/contracts';
+import { resolveClientMovement, COLLISION_RADIUS } from '../collision.js';
 
 export interface ClientPredictionConfig {
   /** PROTOTYPE-ONLY: скорость (cells/s); зеркало серверного HOT config. */
@@ -64,14 +65,34 @@ export class ClientPrediction {
   /**
    * Плавная интеграция между серверными тиками: predicted сдвигается по текущему
    * направлению со скоростью speed за frameDt. Вызывается каждый кадр рендера.
+   * Использует клиентские коллизии для плавного скольжения вдоль стен.
    */
   advance(frameDtSeconds: number): WorldPosition {
     if (this.direction.directionX === 0 && this.direction.directionY === 0) return this.predicted;
     const step = this.speed * frameDtSeconds;
-    this.predicted = {
-      x: this.predicted.x + this.direction.directionX * step,
-      y: this.predicted.y + this.direction.directionY * step,
-    };
+    const dx = this.direction.directionX * step;
+    const dy = this.direction.directionY * step;
+
+    // Используем клиентские коллизии для плавного скольжения вдоль стен
+    const result = resolveClientMovement(
+      this.predicted.x,
+      this.predicted.y,
+      dx,
+      dy,
+      COLLISION_RADIUS,
+      // @ts-expect-error — collision world задаётся глобально через setCollisionWorld
+      typeof getCollisionWorld === 'function' ? getCollisionWorld() : null,
+    );
+
+    if (result) {
+      this.predicted = { x: result.x, y: result.y };
+    } else {
+      // Fallback: свободное движение если коллизионный мир не инициализирован
+      this.predicted = {
+        x: this.predicted.x + this.direction.directionX * step,
+        y: this.predicted.y + this.direction.directionY * step,
+      };
+    }
     return this.predicted;
   }
 

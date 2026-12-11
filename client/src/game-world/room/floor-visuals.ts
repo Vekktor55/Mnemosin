@@ -44,6 +44,34 @@ export interface FloorVisualsPayload {
   readonly dataUrl: string | null;
   readonly projection: FloorProjectionCalibration;
   readonly occlusionWalls: readonly FloorOcclusionWall[];
+  /** Данные коллизий для клиентского предсказания (без visuals). */
+  readonly collisionWorld?: {
+    readonly bounds: { readonly minGx: number; readonly minGy: number; readonly maxGx: number; readonly maxGy: number };
+    readonly cells: readonly {
+      readonly gx: number;
+      readonly gy: number;
+      readonly walkable: boolean;
+      readonly blocksVision?: boolean;
+    }[];
+    readonly edges: readonly {
+      readonly from: { readonly gx: number; readonly gy: number };
+      readonly to: { readonly gx: number; readonly gy: number };
+      readonly blocksMovement: boolean;
+      readonly blocksVision?: boolean;
+      readonly portalId?: string;
+    }[];
+    readonly portals: readonly {
+      readonly portalId: string;
+      readonly kind: 'door' | 'passage' | 'airlock';
+      readonly cells: readonly [
+        { readonly gx: number; readonly gy: number },
+        { readonly gx: number; readonly gy: number },
+      ];
+      readonly stateObjectId?: string;
+      readonly initialState?: 'open' | 'closed' | 'locked';
+      state?: 'open' | 'closed' | 'locked';
+    }[];
+  };
   /** Стартовая точка камеры (первый спавн манифеста). */
   readonly defaultCenter: { readonly x: number; readonly y: number };
 }
@@ -110,13 +138,66 @@ export async function loadFloorVisuals(
       // отдельного файла может не быть — тогда берём стены из манифеста
     }
 
-    const visuals = manifest.visuals;
+    // Извлекаем коллизионную геометрию для клиентского предсказания
+    const collisionWorld = {
+      bounds: manifest.bounds,
+      cells: manifest.cells.map(
+        (cell: {
+          gx: number;
+          gy: number;
+          walkable: boolean;
+          blocksVision?: boolean | undefined;
+          terrain?: string | undefined;
+        }) => ({
+          gx: cell.gx,
+          gy: cell.gy,
+          walkable: cell.walkable,
+          blocksVision: cell.blocksVision ?? false,
+        }),
+      ),
+      edges: manifest.edges.map(
+        (edge: {
+          from: { gx: number; gy: number };
+          to: { gx: number; gy: number };
+          blocksMovement: boolean;
+          blocksVision?: boolean | undefined;
+          portalId?: string | undefined;
+        }) => ({
+          from: edge.from,
+          to: edge.to,
+          blocksMovement: edge.blocksMovement,
+          blocksVision: edge.blocksVision ?? false,
+          portalId: edge.portalId ?? '',
+        }),
+      ),
+      portals: (
+        manifest.portals as Array<{
+          portalId: string;
+          kind: 'door' | 'passage' | 'airlock';
+          cells: readonly [{ gx: number; gy: number }, { gx: number; gy: number }];
+          stateObjectId?: string | undefined;
+          initialState?: 'open' | 'closed' | 'locked';
+        }>
+      ).map((portal) => {
+        const initialState = (portal.initialState ?? 'closed') as 'open' | 'closed' | 'locked';
+        return {
+          portalId: portal.portalId,
+          kind: portal.kind,
+          cells: portal.cells,
+          stateObjectId: portal.stateObjectId ?? '',
+          initialState,
+          state: initialState,
+        };
+      }),
+    };
+
     return {
-      albedoUrl: visuals?.albedo ?? null,
-      normalUrl: visuals?.normal ?? null,
-      dataUrl: visuals?.data ?? null,
+      albedoUrl: manifest.visuals?.albedo ?? null,
+      normalUrl: manifest.visuals?.normal ?? null,
+      dataUrl: manifest.visuals?.data ?? null,
       projection: calibrationFrom(manifest),
       occlusionWalls,
+      collisionWorld,
       defaultCenter: centerFrom(manifest),
     };
   } catch {

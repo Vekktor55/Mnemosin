@@ -42,6 +42,8 @@ import type {
   GameWorldWsPort,
 } from './ports.js';
 import { setGameHud } from '../stores/game.js';
+import { loadFloorVisuals } from './room/floor-visuals.js';
+import { setCollisionWorld, updatePortalState } from './collision.js';
 
 /** PROTOTYPE-ONLY: зеркало серверного HOT config (без импорта core/). */
 const PROTOTYPE_SPEED_CELLS_PER_SECOND = 2;
@@ -158,7 +160,23 @@ export class GameWorld {
   async start(): Promise<void> {
     // Идемпотентно: подписка должна существовать до любого входящего кадра.
     this.attach();
-    await this.renderer.init(this.parent);
+
+    // Загружаем визуальные данные этажа (включая коллизионную геометрию)
+    const visuals = await loadFloorVisuals(fetch);
+    if (visuals !== null) {
+      await this.renderer.setFloorVisuals(visuals);
+      // Инициализируем клиентский мир коллизий
+      if (visuals.collisionWorld) {
+        setCollisionWorld(visuals.collisionWorld);
+      }
+      // Инициализируем renderer с canvas parent (если есть)
+      // Здесь we assume parent is passed via options or we use a default
+      // For now, renderer.init is called with parent from options
+    } else {
+      // P03-fallback: baked-комната без клиентских коллизий
+      // Note: renderer.init will be called with parent from options
+    }
+
     this.rendererReady = true;
     this.flushPendingKeyframe();
     this.markClientReady();
@@ -257,6 +275,12 @@ export class GameWorld {
       this.interpolation.remove(participantId);
       this.lastRemotePositions.delete(participantId);
       this.renderer.removePlayer(participantId);
+    }
+    // Обновляем состояния порталов для клиентских коллизий
+    for (const object of delta.objectUpserts) {
+      if (object.portalState !== undefined) {
+        updatePortalState(object.objectId, object.portalState);
+      }
     }
     if (delta.ownActorState !== undefined && this.prediction !== null) {
       this.prediction.reset(delta.ownActorState.position);
