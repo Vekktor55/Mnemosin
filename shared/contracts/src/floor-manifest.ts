@@ -332,6 +332,14 @@ export const FloorOcclusionWallSchema = z
     triggerRects: z.array(FloorOcclusionRectSchema).min(1),
     /** Значение alpha при полной прозрачности (0..1). */
     fadeAlpha: z.number().finite().min(0).max(1),
+    /** Смещение спрайта по X в пикселях (от левого угла albedo-текстуры). */
+    offsetX: z.number().finite().optional(),
+    /** Смещение спрайта по Y в пикселях (от верхнего угла albedo-текстуры). */
+    offsetY: z.number().finite().optional(),
+    /** Ширина спрайта в пикселях (если не задано — натуральный размер текстуры). */
+    width: z.number().finite().positive().optional(),
+    /** Высота спрайта в пикселях (если не задано — натуральный размер текстуры). */
+    height: z.number().finite().positive().optional(),
   })
   .strict();
 export type FloorOcclusionWall = z.infer<typeof FloorOcclusionWallSchema>;

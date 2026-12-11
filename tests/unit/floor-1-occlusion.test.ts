@@ -16,6 +16,66 @@ const walls: readonly FloorOcclusionWall[] = FloorOcclusionWallSchema.array().pa
   JSON.parse(readFileSync(join(process.cwd(), 'client/public/rooms/floor-1/floor-1-occlusion.json'), 'utf8')),
 );
 
+describe('FloorOcclusionWallSchema parsing (offset/size fields)', () => {
+  it('parses walls with optional offset/size fields (all 15 walls have them)', () => {
+    // All 15 walls in the current config have offsetX/offsetY/width/height
+    expect(walls).toHaveLength(15);
+    expect(walls.every((w) => typeof w.offsetX === 'number')).toBe(true);
+    expect(walls.every((w) => typeof w.offsetY === 'number')).toBe(true);
+    expect(walls.every((w) => typeof w.width === 'number')).toBe(true);
+    expect(walls.every((w) => typeof w.height === 'number')).toBe(true);
+  });
+
+  it('parses custom walls with offset/size fields', () => {
+    const customWall = FloorOcclusionWallSchema.parse({
+      roomNum: 99,
+      roomId: 'test_room',
+      wallObject: 'Test_Wall',
+      texture: '/test/texture.png',
+      triggerRects: [{ minX: 0, minY: 0, maxX: 10, maxY: 10 }],
+      fadeAlpha: 0.2,
+      offsetX: 100,
+      offsetY: 200,
+      width: 512,
+      height: 256,
+    });
+    expect(customWall.offsetX).toBe(100);
+    expect(customWall.offsetY).toBe(200);
+    expect(customWall.width).toBe(512);
+    expect(customWall.height).toBe(256);
+  });
+
+  it('parses walls with partial optional fields (only offsetX)', () => {
+    const customWall = FloorOcclusionWallSchema.parse({
+      roomNum: 99,
+      roomId: 'test_room',
+      wallObject: 'Test_Wall',
+      texture: '/test/texture.png',
+      triggerRects: [{ minX: 0, minY: 0, maxX: 10, maxY: 10 }],
+      fadeAlpha: 0.2,
+      offsetX: 50,
+    });
+    expect(customWall.offsetX).toBe(50);
+    expect(customWall.offsetY).toBeUndefined();
+    expect(customWall.width).toBeUndefined();
+    expect(customWall.height).toBeUndefined();
+  });
+
+  it('rejects invalid offsetX (NaN)', () => {
+    expect(() =>
+      FloorOcclusionWallSchema.parse({
+        roomNum: 1,
+        roomId: 'test',
+        wallObject: 'Test',
+        texture: '/test.png',
+        triggerRects: [{ minX: 0, minY: 0, maxX: 1, maxY: 1 }],
+        fadeAlpha: 0.2,
+        offsetX: NaN,
+      }),
+    ).toThrow();
+  });
+});
+
 function roomIdsAt(x: number, y: number): readonly string[] {
   return resolveOccludedRoomIds(x, y, walls);
 }

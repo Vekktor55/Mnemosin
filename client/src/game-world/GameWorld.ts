@@ -98,6 +98,7 @@ export class GameWorld {
   private frameHandle: number | null = null;
   private lastFrameAt = 0;
   private lastFrameTimeMs = 0;
+  private smoothedFps = 0;
   private inputChangedAt: number | null = null;
   private lastInputToVisualMs = 0;
   private lastHudAt = 0;
@@ -358,6 +359,10 @@ export class GameWorld {
 
     this.renderer.render();
 
+    // EMA smoothing for FPS (alpha ~0.3 for ~0.5s window at 4Hz HUD updates)
+    const instantFps = this.lastFrameTimeMs > 0 ? 1000 / this.lastFrameTimeMs : 0;
+    this.smoothedFps = this.smoothedFps === 0 ? instantFps : this.smoothedFps * 0.7 + instantFps * 0.3;
+
     if (this.inputChangedAt !== null && ownPosition !== null) {
       this.lastInputToVisualMs = Math.max(0, performance.now() - this.inputChangedAt);
       this.inputChangedAt = null;
@@ -417,7 +422,7 @@ export class GameWorld {
   private publishMetrics(): void {
     const predictionSnapshot = this.prediction?.snapshot() ?? null;
     const metrics: DebugMetrics = {
-      fps: this.lastFrameTimeMs > 0 ? Math.round(1000 / this.lastFrameTimeMs) : 0,
+      fps: Math.round(this.smoothedFps),
       frameTimeMs: this.lastFrameTimeMs > 0 ? Number(this.lastFrameTimeMs.toFixed(2)) : 0,
       inputToVisualMs: Number(this.lastInputToVisualMs.toFixed(2)),
       rttMs: this.ws.getConnectionInfo()?.lastRttMs ?? null,

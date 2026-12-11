@@ -1155,7 +1155,12 @@ export class PixiRenderer {
         texture.source.update();
         const sprite = new Sprite(texture);
         sprite.anchor.set(0);
-        sprite.position.set(0, 0);
+        // Поддержка обрезанных PNG: используем offsetX/offsetY и width/height из конфига стены
+        const offsetX = wall.offsetX ?? 0;
+        const offsetY = wall.offsetY ?? 0;
+        sprite.position.set(offsetX, offsetY);
+        if (wall.width !== undefined) sprite.width = wall.width;
+        if (wall.height !== undefined) sprite.height = wall.height;
         sprite.alpha = 1;
         layer.addChild(sprite);
         this.occlusionSprites.set(wall.roomId, { sprite, wall, alpha: 1 });

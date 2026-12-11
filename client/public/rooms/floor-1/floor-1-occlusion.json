@@ -12,7 +12,11 @@
         "maxY": 6
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 857,
+    "offsetY": 331,
+    "width": 206,
+    "height": 130
   },
   {
     "roomNum": 3,
@@ -33,7 +37,11 @@
         "maxY": 12
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 729,
+    "offsetY": 491,
+    "width": 398,
+    "height": 210
   },
   {
     "roomNum": 13,
@@ -48,7 +56,11 @@
         "maxY": 6
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 734,
+    "offsetY": 331,
+    "width": 137,
+    "height": 130
   },
   {
     "roomNum": 2,
@@ -63,7 +75,11 @@
         "maxY": 10
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 1118,
+    "offsetY": 491,
+    "width": 329,
+    "height": 130
   },
   {
     "roomNum": 4,
@@ -78,7 +94,11 @@
         "maxY": 14
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 921,
+    "offsetY": 651,
+    "width": 334,
+    "height": 130
   },
   {
     "roomNum": 11,
@@ -93,7 +113,11 @@
         "maxY": 6
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 409,
+    "offsetY": 331,
+    "width": 334,
+    "height": 130
   },
   {
     "roomNum": 10,
@@ -108,7 +132,11 @@
         "maxY": 12
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 409,
+    "offsetY": 571,
+    "width": 334,
+    "height": 130
   },
   {
     "roomNum": 12,
@@ -123,7 +151,11 @@
         "maxY": 12
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 281,
+    "offsetY": 571,
+    "width": 142,
+    "height": 130
   },
   {
     "roomNum": 9,
@@ -138,7 +170,11 @@
         "maxY": 8
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 89,
+    "offsetY": 411,
+    "width": 206,
+    "height": 130
   },
   {
     "roomNum": 8,
@@ -153,7 +189,11 @@
         "maxY": 12
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 89,
+    "offsetY": 571,
+    "width": 206,
+    "height": 130
   },
   {
     "roomNum": 7,
@@ -168,7 +208,11 @@
         "maxY": 17
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 153,
+    "offsetY": 771,
+    "width": 590,
+    "height": 130
   },
   {
     "roomNum": 5,
@@ -183,7 +227,11 @@
         "maxY": 17
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 729,
+    "offsetY": 771,
+    "width": 206,
+    "height": 130
   },
   {
     "roomNum": 6,
@@ -198,7 +246,11 @@
         "maxY": 20
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 537,
+    "offsetY": 891,
+    "width": 462,
+    "height": 130
   },
   {
     "roomNum": 14,
@@ -213,7 +265,11 @@
         "maxY": 17
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 921,
+    "offsetY": 771,
+    "width": 334,
+    "height": 130
   },
   {
     "roomNum": 15,
@@ -228,6 +284,10 @@
         "maxY": 20
       }
     ],
-    "fadeAlpha": 0.18
+    "fadeAlpha": 0.18,
+    "offsetX": 985,
+    "offsetY": 891,
+    "width": 270,
+    "height": 130
   }
 ]
