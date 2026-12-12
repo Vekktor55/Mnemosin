@@ -8,6 +8,11 @@ package-lock.json
 tests/fixtures/config-broken-yaml/
 # исходные данные мира от заказчика — хранятся побайтово как получены (D164)
 content/source-v1/
+# экспортированные из Blender этажи и их статические копии — тоже побайтово
+content/floors/
+client/public/
+# локальная staging-папка автора этажа (не часть сборки)
+stage1/
 # артефакты Playwright (промпт 1.12)
 playwright-report/
 test-results/

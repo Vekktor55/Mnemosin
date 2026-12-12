@@ -4,20 +4,24 @@
  * не запускал сервер).
  */
 export { buildApp, type BuildAppOptions } from './app.js';
-export { buildAIStack, type AIStack, type BuildAIStackDeps } from './ai.js';
-export { buildModules, type ModuleStack, type BuildModulesDeps } from './modules.js';
-export {
-  attachModulesRegistry,
-  buildStage1Registrations,
-  mediaDirectorContract,
-  validateModulesRegistry,
-  type ModuleRegistration,
-  type ModuleEventHandler,
-  type RegistryLog,
-  type Stage1Services,
-} from './modules-registry.js';
 export { resolveProjectRoot } from './project-root.js';
-export { buildProjectionProvider, type ProjectionProviderImpl } from './projections.js';
+export {
+  createPrototypeWsGateway,
+  prototypeStaticScene,
+  prototypeColdScene,
+  prototypeRealtimeLimits,
+  PrototypeHotMatch,
+  PROTOTYPE_HOT_RUNTIME_CONFIG,
+  type PrototypeHotPlayer,
+  type PrototypeWsOptions,
+} from './hot-wiring.js';
+export { V1Session, prototypeFloorManifests, type V1SessionOptions, type V1SessionPlayer } from './v1-session.js';
+export {
+  loadV1RuntimeConfig,
+  V1RuntimeConfigSchema,
+  V1_RUNTIME_CONFIG_PATH,
+  type V1RuntimeConfig,
+} from './v1-config.js';
 export {
   buildHealthPayload,
   buildVersionPayload,
@@ -25,3 +29,25 @@ export {
   type HealthExtras,
   type VersionPayload,
 } from './health.js';
+export {
+  registerDevQuickJoinRoute,
+  type DevQuickJoinContext,
+  type DevQuickJoinOptions,
+  type DevQuickJoinPlayer,
+  type DevQuickJoinPlayerPayload,
+  type DevQuickJoinResponse,
+  type DevAccessTokenIssuer,
+} from './dev-quick-join.js';
+export {
+  loadFloorManifestFloor,
+  loadPrototypeFloor,
+  loadPrototypeFloorSafe,
+  resolvePrototypeFloorKind,
+  floorManifestToSpatialWorldPack,
+  deriveUuid,
+  FLOOR_1_CONTENT_PATH,
+  P03_FIXTURE_PATH,
+  type LoadedPrototypeFloor,
+  type PrototypeFloor,
+  type PrototypeFloorKind,
+} from './floor-loader.js';

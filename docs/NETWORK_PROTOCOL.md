@@ -1,7 +1,7 @@
 # МНЕМОСИН — NETWORK_PROTOCOL.md
 
-**Целевая архитектура v4 · Draft 0.1**  
-**Статус:** проектная спецификация для согласования и последующей реализации.  
+**Целевая архитектура v4 · Прототип v1 · Draft 0.2**
+**Статус:** проектная спецификация для согласования и последующей реализации. Планируемые сообщения механик прототипа v1 приведены в §27.
 **Назначение:** определить сетевое взаимодействие браузерного клиента Svelte/PixiJS с авторитетным сервером МНЕМОСИН, включая WebSocket lifecycle, envelopes, движение, scene replication, команды, приватность, Observer, reconnect, backpressure, безопасность и тестирование.
 
 > Этот документ описывает целевой протокол. Он не утверждает, что протокол v4 уже реализован. Все решения помечаются как **СОГЛАСОВАНО**, **ПРЕДЛАГАЕТСЯ** или **ОТКРЫТО**. Пример payload не становится окончательной Zod-схемой без отдельной фиксации. Coding agent не должен самостоятельно закрывать открытые игровые решения.
@@ -14,26 +14,28 @@
 
 Приоритет источников для этого документа:
 
-1. `SYSTEM_ARCHITECTURE.md` — целевая архитектура, роли, projections, безопасность и границы модулей.
-2. `HOT_COLD_DESIGN.md` — частоты, input sequence, prediction/reconciliation, scene snapshots, HOT/COLD events, ACK, recovery и метрики.
-3. `WORLD_SIMULATION.md` — координаты, геометрия, interaction commands, пространственные события и read models.
-4. `DOLL_AI.md` — скрытые внутренние состояния кукол и ограничения Player/Observer/Developer projections.
-5. `ANDREY_AI.md` — запросы и ответы Андрея, статусы LLM, приватность, Observer и Developer projections.
-6. «ЦИКЛ 48 — игровой документ (сводка решений)» — игровые каналы общения, следы, приватность и исходные названия событий.
-7. Текущий код репозитория `Vekktor55/Mnemosin` — источник фактов о существующей реализации, но не основание сохранять устаревшие turn/GM-механики в целевой архитектуре.
+1. `GAME_DESIGN_V1.md` — **источник истины по геймдизайну прототипа v1**: роли, инвентарь, шприцы, приборы, саботаж, приватность улик.
+2. `MATCH_LIFECYCLE.md` — фазы цикла v1, шлюз, голосование, условия окончания, двухшаговый финал.
+3. `SYSTEM_ARCHITECTURE.md` — целевая архитектура, роли, projections, безопасность и границы модулей.
+4. `HOT_COLD_DESIGN.md` — частоты, input sequence, prediction/reconciliation, scene snapshots, HOT/COLD events, ACK, recovery и метрики.
+5. `WORLD_SIMULATION.md` — координаты, геометрия, interaction commands, пространственные события и read models.
+6. `DOLL_AI.md` — **DEFERRED (post-v1)**: скрытые внутренние состояния кукол и ограничения projections.
+7. `ANDREY_AI.md` — **DEFERRED (post-v1)**: запросы и ответы Андрея, статусы LLM, приватность, Observer и Developer projections.
+8. «ЦИКЛ 48 — игровой документ (сводка решений)» — **исторический** источник для разделов post-v1.
+9. Текущий код репозитория `Vekktor55/Mnemosin` — источник фактов о существующей реализации, но не основание сохранять устаревшие turn/GM-механики в целевой архитектуре.
 
 При конфликте целевых спецификаций coding agent должен остановиться и описать конфликт, а не выбирать вариант самостоятельно. Более позднее явно согласованное решение пользователя имеет приоритет над более ранним проектным предложением.
 
 ### 0.2. Связанные документы
 
-| Документ | Ответственность |
-|---|---|
-| `SYSTEM_ARCHITECTURE.md` | Общие компоненты, роли, права, верхнеуровневые границы |
-| `HOT_COLD_DESIGN.md` | Семантика simulation input, HOT/COLD events, state ownership, scene snapshots и recovery |
-| `WORLD_SIMULATION.md` | Spatial inputs/outputs, координаты, взаимодействия и геометрия |
-| `DOLL_AI.md` | Внутренние события и read models Doll AI |
-| `ANDREY_AI.md` | Диалоговые команды/ответы Андрея и статусы генерации |
-| `NETWORK_PROTOCOL.md` | Внешний сетевой контракт клиента и сервера, авторизация, маршрутизация, delivery и reconnect |
+| Документ                 | Ответственность                                                                              |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| `SYSTEM_ARCHITECTURE.md` | Общие компоненты, роли, права, верхнеуровневые границы                                       |
+| `HOT_COLD_DESIGN.md`     | Семантика simulation input, HOT/COLD events, state ownership, scene snapshots и recovery     |
+| `WORLD_SIMULATION.md`    | Spatial inputs/outputs, координаты, взаимодействия и геометрия                               |
+| `DOLL_AI.md`             | Внутренние события и read models Doll AI                                                     |
+| `ANDREY_AI.md`           | Диалоговые команды/ответы Андрея и статусы генерации                                         |
+| `NETWORK_PROTOCOL.md`    | Внешний сетевой контракт клиента и сервера, авторизация, маршрутизация, delivery и reconnect |
 
 Этот документ не дублирует внутреннюю семантику симуляции, крафта, ИИ кукол или диалогов. Он определяет, как соответствующие команды и разрешённые результаты проходят через транспорт.
 
@@ -225,11 +227,11 @@ WebSocket используется для:
 interface ConnectionActorContext {
   connectionId: string;
   actorId: string;
-  actorType: "player" | "observer" | "developer";
+  actorType: 'player' | 'observer' | 'developer';
   matchId: string;
   sessionId: string;
   connectionEpoch: number;
-  projectionKind: "player" | "observer" | "developer";
+  projectionKind: 'player' | 'observer' | 'developer';
   permissions: string[];
 }
 ```
@@ -298,7 +300,7 @@ interface ConnectionActorContext {
 
 ```ts
 interface WsEnvelope<TType extends string, TPayload> {
-  protocolVersion: "v1";
+  protocolVersion: 'v1';
   type: TType;
   messageId: string;
   matchId?: string;
@@ -316,20 +318,20 @@ interface WsEnvelope<TType extends string, TPayload> {
 
 Не смешивать следующие значения:
 
-| Идентификатор | Назначение |
-|---|---|
-| `messageId` | Уникальная конкретная транспортная отправка/сообщение |
-| `commandId` | Идемпотентный ID действия, которое может быть повторено после retry |
-| `inputSequence` | Порядковый номер movement input в одном input stream |
-| `inputStreamId` | Идентификатор потока ввода/connection epoch |
-| `sceneSequence` | Порядковый номер scene replication update для projection/connection |
-| `baseSceneSequence` | Последняя версия, относительно которой построена delta |
-| `simulationTick` | Авторитетный номер HOT tick |
-| `eventId` | Стабильный ID durable gameplay event |
-| `eventSequence` | Порядок durable events в пределах match/world epoch |
-| `projectionRevision` | Версия COLD projection или domain read model |
-| `worldEpoch` | Версия активного экземпляра/состояния игрового мира, необходимая для invalidation старых scene streams |
-| `connectionEpoch` | Поколение соединения/управляющего input stream |
+| Идентификатор        | Назначение                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `messageId`          | Уникальная конкретная транспортная отправка/сообщение                                                  |
+| `commandId`          | Идемпотентный ID действия, которое может быть повторено после retry                                    |
+| `inputSequence`      | Порядковый номер movement input в одном input stream                                                   |
+| `inputStreamId`      | Идентификатор потока ввода/connection epoch                                                            |
+| `sceneSequence`      | Порядковый номер scene replication update для projection/connection                                    |
+| `baseSceneSequence`  | Последняя версия, относительно которой построена delta                                                 |
+| `simulationTick`     | Авторитетный номер HOT tick                                                                            |
+| `eventId`            | Стабильный ID durable gameplay event                                                                   |
+| `eventSequence`      | Порядок durable events в пределах match/world epoch                                                    |
+| `projectionRevision` | Версия COLD projection или domain read model                                                           |
+| `worldEpoch`         | Версия активного экземпляра/состояния игрового мира, необходимая для invalidation старых scene streams |
+| `connectionEpoch`    | Поколение соединения/управляющего input stream                                                         |
 
 Идентификаторы не должны использоваться взаимозаменяемо.
 
@@ -388,41 +390,41 @@ interface WsErrorPayload {
 
 Минимальный целевой каталог логических типов:
 
-| Type | Назначение | Semantics |
-|---|---|---|
-| `connection:client-ready` | Клиент закончил подготовку handlers | Однократно на connection lifecycle |
-| `connection:ping` | Application heartbeat/RTT sample | Эфемерное, периодическое |
-| `scene:input` | Movement intent | Частое, sequence-ordered, latest-state semantics |
-| `scene:resync` | Запрос keyframe после пропуска/несогласованности | Идемпотентное чтение состояния |
-| `interaction:command` | Взаимодействие со светом/дверью/укрытием и т. п. | Idempotent command |
-| `chat:send` | Публичное/пространственное сообщение | Durable/domain command по правилам Chat |
-| `andrew:ask` | Запрос к Андрею | Idempotent request с async status/result |
-| `domain:command` | Остальные разрешённые COLD actions | Только discriminated union allowlist |
-| `observer:command` | Разрешённое вмешательство Бога | Capability-protected, audited, idempotent |
+| Type                      | Назначение                                       | Semantics                                        |
+| ------------------------- | ------------------------------------------------ | ------------------------------------------------ |
+| `connection:client-ready` | Клиент закончил подготовку handlers              | Однократно на connection lifecycle               |
+| `connection:ping`         | Application heartbeat/RTT sample                 | Эфемерное, периодическое                         |
+| `scene:input`             | Movement intent                                  | Частое, sequence-ordered, latest-state semantics |
+| `scene:resync`            | Запрос keyframe после пропуска/несогласованности | Идемпотентное чтение состояния                   |
+| `interaction:command`     | Взаимодействие со светом/дверью/укрытием и т. п. | Idempotent command                               |
+| `chat:send`               | Публичное/пространственное сообщение             | Durable/domain command по правилам Chat          |
+| `andrew:ask`              | Запрос к Андрею                                  | Idempotent request с async status/result         |
+| `domain:command`          | Остальные разрешённые COLD actions               | Только discriminated union allowlist             |
+| `observer:command`        | Разрешённое вмешательство Бога                   | Capability-protected, audited, idempotent        |
 
 Наличие сообщения не означает, что все соответствующие игровые функции уже реализованы. Каталог будет расширяться отдельными domain specs.
 
 ## 6.2. Server → Client
 
-| Type | Назначение | Projection / delivery |
-|---|---|---|
-| `connection:welcome` | Результат подключения и capability negotiation | Actor-specific |
-| `connection:ready` | Initial sync completed | Actor-specific |
-| `connection:pong` | Heartbeat response | Только отправитель ping |
-| `connection:error` | Ошибка protocol/connection | Actor-specific, без скрытых данных |
-| `scene:keyframe` | Полное состояние активной сцены | Player или Observer projection |
-| `scene:delta` | Компактное изменение сцены | Player или Observer projection |
-| `scene:input-ack` | Подтверждение обработанного input | Только controlling actor |
-| `scene:resync-required` | Требуется полная синхронизация | Только соответствующее соединение |
-| `command:result` | Результат COLD command | Только actor, отправивший команду (кроме отдельно определённых broadcast events) |
-| `domain:event` | Разрешённое событие домена | Targeted projection / audience |
-| `chat:message` | Новая доступная реплика | Audience из server privacy policy |
-| `chat:delivery` | Статус сохранения/доставки сообщения | Отправитель и/или адресат по правилам Chat |
-| `andrew:status` | accepted/queued/completed/fallback status | Запросивший игрок; Observer видит расширенный статус в своей projection |
-| `andrew:reply` | Реплика Андрея | Только разрешённая аудитория |
-| `match:projection` | Изменение COLD read model состояния партии | Role-specific |
-| `observer:projection` | Полная скрытая игровая projection | Только Observer |
-| `developer:diagnostic` | Техническая диагностика | Только Developer Mode |
+| Type                    | Назначение                                     | Projection / delivery                                                            |
+| ----------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------- |
+| `connection:welcome`    | Результат подключения и capability negotiation | Actor-specific                                                                   |
+| `connection:ready`      | Initial sync completed                         | Actor-specific                                                                   |
+| `connection:pong`       | Heartbeat response                             | Только отправитель ping                                                          |
+| `connection:error`      | Ошибка protocol/connection                     | Actor-specific, без скрытых данных                                               |
+| `scene:keyframe`        | Полное состояние активной сцены                | Player или Observer projection                                                   |
+| `scene:delta`           | Компактное изменение сцены                     | Player или Observer projection                                                   |
+| `scene:input-ack`       | Подтверждение обработанного input              | Только controlling actor                                                         |
+| `scene:resync-required` | Требуется полная синхронизация                 | Только соответствующее соединение                                                |
+| `command:result`        | Результат COLD command                         | Только actor, отправивший команду (кроме отдельно определённых broadcast events) |
+| `domain:event`          | Разрешённое событие домена                     | Targeted projection / audience                                                   |
+| `chat:message`          | Новая доступная реплика                        | Audience из server privacy policy                                                |
+| `chat:delivery`         | Статус сохранения/доставки сообщения           | Отправитель и/или адресат по правилам Chat                                       |
+| `andrew:status`         | accepted/queued/completed/fallback status      | Запросивший игрок; Observer видит расширенный статус в своей projection          |
+| `andrew:reply`          | Реплика Андрея                                 | Только разрешённая аудитория                                                     |
+| `match:projection`      | Изменение COLD read model состояния партии     | Role-specific                                                                    |
+| `observer:projection`   | Полная скрытая игровая projection              | Только Observer                                                                  |
+| `developer:diagnostic`  | Техническая диагностика                        | Только Developer Mode                                                            |
 
 Список может быть нормализован до меньшего числа `type`, если discriminated payload и права остаются строго типизированы. Нельзя ради сокращения количества типов смешивать несопоставимые security scopes.
 
@@ -480,11 +482,11 @@ interface WsErrorPayload {
 
 ## 7.3. Форма input payload
 
-`HOT_COLD_DESIGN.md` оставляет выбор между удерживаемым направлением, velocity intent, click-to-move или комбинацией открытым. Поэтому данный документ фиксирует только семантику, но не окончательный набор полей.
+**СОГЛАСОВАНО (G1):** movement input — удерживаемое направление (WASD / стрелки). Click-to-move не используется.
 
-Проектная рекомендация для первого теста — удерживаемый нормализованный вектор движения с отдельным признаком sprint/режима, если он нужен игровому дизайну.
+`input` содержит нормализованный вектор направления движения и, опционально, признак режима (sprint и т. п.), если он нужен игровому дизайну.
 
-Coding agent не должен реализовывать click-to-move или альтернативные формы ввода без явного выбора. Конкретная форма должна быть закрыта через HC-02 в `HOT_COLD_DESIGN.md` до фиксации финальной Zod-схемы.
+Coding agent не должен реализовывать click-to-move или альтернативные формы ввода. Скорость, спринт и частота передачи ввода не утверждаются этим решением (G1).
 
 ## 7.4. Частота отправки
 
@@ -849,9 +851,15 @@ interface InteractionCommandPayload {
 
 - включить/выключить источник света;
 - открыть/закрыть дверь;
-- войти/выйти из укрытия.
+- войти/выйти из укрытия (**вне объёма v1**).
 
-Другие команды (крафт, использование предмета, записки, сканер, проявитель, детектор и т. п.) добавляются в соответствующих доменных спецификациях через тот же command pattern.
+Для прототипа **v1** дополнительно согласованы: удержание (`hold`), подбор/передача/вставка
+предметов, контактная проверка Детектива, чтение информационного терминала, взаимодействие с урной
+и генератором, голосование в шлюзе и фиксация догадок в пост-матче (§27).
+
+Другие команды (крафт, записки, чат и т. п.) добавляются в соответствующих доменных спецификациях
+через тот же command pattern; в v1 они **не реализуются**. «Проявитель» заменён информационным
+терминалом, «Детектор» — ролью Детектива с приватной контактной проверкой.
 
 ## 11.5. Одновременные команды
 
@@ -881,7 +889,7 @@ Command result возвращает победившее состояние/ко
 ```ts
 interface ChatSendPayload {
   commandId: string;
-  mode: "public" | "whisper" | "private";
+  mode: 'public' | 'whisper' | 'private';
   recipientId?: string;
   content: string;
   clientMessageId?: string;
@@ -965,7 +973,10 @@ Observer может видеть полный игровой факт прива
 Запрещён контракт вида:
 
 ```ts
-{ type: string; payload: any }
+{
+  type: string;
+  payload: any;
+}
 ```
 
 который позволяет клиенту прислать произвольный domain action.
@@ -1204,13 +1215,13 @@ WebSocket closed не обязательно означает, что игрок
 
 Разделить сообщения по семантике:
 
-| Класс | Примеры | Перегрузка |
-|---|---|---|
-| Ephemeral latest-state | movement scene deltas | Старые superseded deltas можно coalesce |
+| Класс                   | Примеры                                   | Перегрузка                                                            |
+| ----------------------- | ----------------------------------------- | --------------------------------------------------------------------- |
+| Ephemeral latest-state  | movement scene deltas                     | Старые superseded deltas можно coalesce                               |
 | Reliable command result | результат interaction/chat/domain command | Не терять; доставлять после commit или восстановить по command status |
-| Durable domain event | важные события партии | Не coalesce и не silently drop |
-| Projection snapshot | полный state/keyframe | Можно заменить более новым keyframe, если старый ещё не отправлен |
-| Diagnostics | debug traces/metrics | Можно sample/drop по policy, никогда не смешивать с gameplay |
+| Durable domain event    | важные события партии                     | Не coalesce и не silently drop                                        |
+| Projection snapshot     | полный state/keyframe                     | Можно заменить более новым keyframe, если старый ещё не отправлен     |
+| Diagnostics             | debug traces/metrics                      | Можно sample/drop по policy, никогда не смешивать с gameplay          |
 
 ## 18.2. Scene coalescing
 
@@ -1380,7 +1391,7 @@ shared/contracts/
 Пример концепции:
 
 ```ts
-const ClientMessageSchema = z.discriminatedUnion("type", [
+const ClientMessageSchema = z.discriminatedUnion('type', [
   ConnectionReadySchema,
   ConnectionPingSchema,
   SceneInputSchema,
@@ -1665,28 +1676,28 @@ Gateway не должен реализовывать доменные игров
 
 Эти решения нельзя считать закрытыми только на основании текущих документов.
 
-| ID | Вопрос | Почему важно |
-|---|---|---|
-| NET-01 | Сохраняем ли `mnemosin.v1.<jwt>` subprotocol auth или вводим одноразовый ticket/cookie flow? | Безопасность browser handshake и миграция |
+| ID     | Вопрос                                                                                              | Почему важно                                  |
+| ------ | --------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| NET-01 | Сохраняем ли `mnemosin.v1.<jwt>` subprotocol auth или вводим одноразовый ticket/cookie flow?        | Безопасность browser handshake и миграция     |
 | NET-02 | Какой финальный movement input mode: held direction, velocity intent, click-to-move или комбинация? | Client prediction и input schema; также HC-02 |
-| NET-03 | Разрешены ли несколько controlling player connections на одного actor? | Multi-tab control conflict |
-| NET-04 | Каковы heartbeat interval и connection timeout? | RTT, liveness и false disconnects |
-| NET-05 | Каково значение input lease timeout? | Зависшее движение при потере release message |
-| NET-06 | Какова точная audience policy для whisper/private communication? | Приватность и улики |
-| NET-07 | Каковы spatial visibility rules для позиции других игроков? | Player scene projection |
-| NET-08 | Какую часть Observer data отправлять realtime, а какую по запросу? | Объём трафика и UI |
-| NET-09 | Нужен ли отдельный физический WS для Observer, или достаточно отдельного logical stream? | Изоляция и backpressure |
-| NET-10 | Сколько Observer connections может быть в одной партии? | Capacity и права |
-| NET-11 | Какие domain commands безопасно повторять после reconnect и каков их TTL? | Offline queue correctness |
-| NET-12 | Какова disconnect/AFK policy для персонажа? | Игровое состояние при потере соединения |
-| NET-13 | Какой initial/interpolation delay подходит при реальном RTT/jitter? | Плавность remote movement |
-| NET-14 | Каковы max payload sizes по типам сообщений? | DoS protection и совместимость с content |
-| NET-15 | Какова точная частота snapshots и throttling неподвижных сущностей? | Трафик и server load |
-| NET-16 | Нужна ли replay API для command status после потери command result? | Надёжность reconnect |
-| NET-17 | Какие Observer interventions доступны на первом этапе? | Capability model и audit |
-| NET-18 | Разрешены ли private messages игроку в Captured/Stasis и как они доставляются? | Chat mechanics |
-| NET-19 | Какой compatibility policy использовать при rolling deployment client/server? | Обновления без сломанной партии |
-| NET-20 | Какой лимит connections/commands per IP/actor будет допустим без false positives? | Security и usability |
+| NET-03 | Разрешены ли несколько controlling player connections на одного actor?                              | Multi-tab control conflict                    |
+| NET-04 | Каковы heartbeat interval и connection timeout?                                                     | RTT, liveness и false disconnects             |
+| NET-05 | Каково значение input lease timeout?                                                                | Зависшее движение при потере release message  |
+| NET-06 | Какова точная audience policy для whisper/private communication?                                    | Приватность и улики                           |
+| NET-07 | Каковы spatial visibility rules для позиции других игроков?                                         | Player scene projection                       |
+| NET-08 | Какую часть Observer data отправлять realtime, а какую по запросу?                                  | Объём трафика и UI                            |
+| NET-09 | Нужен ли отдельный физический WS для Observer, или достаточно отдельного logical stream?            | Изоляция и backpressure                       |
+| NET-10 | Сколько Observer connections может быть в одной партии?                                             | Capacity и права                              |
+| NET-11 | Какие domain commands безопасно повторять после reconnect и каков их TTL?                           | Offline queue correctness                     |
+| NET-12 | Какова disconnect/AFK policy для персонажа?                                                         | Игровое состояние при потере соединения       |
+| NET-13 | Какой initial/interpolation delay подходит при реальном RTT/jitter?                                 | Плавность remote movement                     |
+| NET-14 | Каковы max payload sizes по типам сообщений?                                                        | DoS protection и совместимость с content      |
+| NET-15 | Какова точная частота snapshots и throttling неподвижных сущностей?                                 | Трафик и server load                          |
+| NET-16 | Нужна ли replay API для command status после потери command result?                                 | Надёжность reconnect                          |
+| NET-17 | Какие Observer interventions доступны на первом этапе?                                              | Capability model и audit                      |
+| NET-18 | Разрешены ли private messages игроку в Captured/Stasis и как они доставляются?                      | Chat mechanics                                |
+| NET-19 | Какой compatibility policy использовать при rolling deployment client/server?                       | Обновления без сломанной партии               |
+| NET-20 | Какой лимит connections/commands per IP/actor будет допустим без false positives?                   | Security и usability                          |
 
 ---
 
@@ -1781,7 +1792,162 @@ Gateway не должен реализовывать доменные игров
 
 ---
 
-# 27. Краткий итог
+# 27. Планируемые сообщения прототипа v1
+
+Раздел описывает **планируемые** сообщения механик v1. Они **не реализованы** и не являются
+утверждёнными Zod-схемами: реализация начинается с подэтапа **A1** Трека A
+(`docs/IMPLEMENTATION_ROADMAP.md` §5.1) и обязана сохранять совместимость с `HOT_COLD_DESIGN.md`.
+
+## 27.1. Общие правила
+
+1. Все сообщения v1 используют **тот же envelope**, что и текущий v4-каталог (§5.1):
+   `{ protocolVersion, schemaVersion, messageId, type, payload }` со строгими object-схемами и
+   `discriminatedUnion` по `type`.
+2. **Клиент не присылает результат действия** — только намерение. Все результаты (прогресс,
+   предмет, симптом, запись журнала) вычисляет сервер.
+3. Взаимодействия v1 используют существующий §11 (Interaction protocol) и §13 (Domain command
+   protocol): `commandId` + идемпотентность + COLD-команда; отдельный «универсальный безопасный
+   command API» по-прежнему не создаётся (§13.2).
+4. **Приватность соблюдается до сериализации**: role-specific projection, а не фильтрация на
+   клиенте (§10).
+5. `scene:delta` остаётся **ephemeral**-каналом и никогда не переносит durable-события;
+   durable-канал (`scene:durable-event`, §12 `HOT_COLD_DESIGN.md`) не коалесцируется (§18.2).
+
+## 27.2. Удержание (`hold`)
+
+| Направление     | Тип (планируемый)   | Payload (планируемый)                                                 |
+| --------------- | ------------------- | --------------------------------------------------------------------- |
+| Client → Server | `scene:hold:start`  | `anchorId`, `holdKind`, `clientSentAt`                                |
+| Client → Server | `scene:hold:cancel` | `anchorId`, `reason`                                                  |
+| Server → Client | `scene:hold:state`  | `anchorId`, `progress01`, `remainingMs`, `accepted`                   |
+| Server → Client | `scene:hold:result` | `anchorId`, `outcome` (`completed`/`cancelled`/`rejected`), `eventId` |
+
+- **СОГЛАСОВАНО.** Удержание — единственный способ выполнить `hold`-примитив; `holdKind` различает
+  легитимное действие (`repair_generator`) и саботаж (`sabotage_generator`) **только по правам и
+  доступности**, а не по отдельному клиентскому флагу: клиент не может объявить себя предателем.
+- **СОГЛАСОВАНО.** Прогресс считает сервер; `progress01` — визуальная подсказка, не источник истины.
+- **СОГЛАСОВАНО.** Тихий щелчок заражения (3-я секунда) — **локальный** стимул в малом радиусе; он не
+  передаётся как отдельное сообщение другим игрокам, а моделируется их сенсорным каналом (§10
+  `WORLD_SIMULATION.md`).
+
+## 27.3. Предметы и инвентарь
+
+| Направление     | Тип (планируемый)     | Payload (планируемый)                                                                                                 |
+| --------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Client → Server | `scene:item:pickup`   | `objectId` (предмет в мире)                                                                                           |
+| Client → Server | `scene:item:transfer` | `targetParticipantId`, `itemId`                                                                                       |
+| Server → Client | `scene:item:ack`      | `itemId`, `outcome` (`picked_up`/`transferred`/`rejected`), `activeSlot`, `hiddenSlotPresent` (только свой инвентарь) |
+| Server → Client | `scene:item:state`    | `activeSlot`, `hiddenSlotPresent` (своё), `syringeContaminated` (**не передаётся**)                                   |
+
+- **СОГЛАСОВАНО.** `hiddenSlot` виден **только владельцу** и только как факт наличия; содержимое
+  скрытого слота другим игрокам не передаётся.
+- **СОГЛАСОВАНО.** `syringeContaminated` **не является сетевым полем**: заражение — приватный факт,
+  выдаваемый только через симптомы и улики.
+- **ПРЕДЛАГАЕТСЯ.** Подтверждение передачи — отдельный шаг получателя (`scene:item:transfer` →
+  `scene:item:ack` c `accepted`).
+
+## 27.4. Сканирование Детектива (контактная проверка)
+
+| Направление     | Тип (планируемый)   | Payload (планируемый)                                             |
+| --------------- | ------------------- | ----------------------------------------------------------------- |
+| Client → Server | `scene:scan:start`  | `targetParticipantId`, `anchorId`                                 |
+| Server → Client | `scene:scan:state`  | `targetParticipantId`, `progress01`, `targetNotified`             |
+| Server → Client | `scene:scan:result` | `result` (`residue_detected`/`no_residue`), `cooldownRemainingMs` |
+
+- **СОГЛАСОВАНО.** Результат — **приватный**: только Детектив получает `scene:scan:result`.
+- **СОГЛАСОВАНО.** Результат «остаточный химический фон» **одинаков** для остаточной улики
+  Предателя и для Носителя — протокол не различает их.
+- **СОГЛАСОВАНО.** Цель **видит уведомление** о начале проверки (`targetNotified`) и может уйти.
+- **ПРЕДЛАГАЕТСЯ.** `targetParticipantId` проверяется на proximity, кулдаун и лимит «1–2 проверки за
+  этаж».
+
+## 27.5. Приватные сбои UI Носителя (Неофрон)
+
+| Направление     | Тип (планируемый)          | Payload (планируемый)                                                                 |
+| --------------- | -------------------------- | ------------------------------------------------------------------------------------- |
+| Server → Client | `scene:perception:distort` | `distortionId`, `kind` (`terminal_data_shift`/`action_label_substitution`), `payload` |
+
+- **СОГЛАСОВАНО.** Канал **приватный**: только адресат (Носитель), никогда — в общей сцене.
+- **СОГЛАСОВАНО.** Искажение меняет только представление; авторитетный смысл действия определяется
+  сервером.
+- **ПРЕДЛАГАЕТСЯ.** `payload` — типизированный шаблон из закрытого каталога с версией.
+
+## 27.6. Сводка информационного терминала
+
+| Направление     | Тип (планируемый)        | Payload (планируемый)                                                                               |
+| --------------- | ------------------------ | --------------------------------------------------------------------------------------------------- |
+| Client → Server | `scene:terminal:read`    | `zoneId`                                                                                            |
+| Server → Client | `scene:terminal:summary` | `zoneId`, `silhouetteCounts` (по зонам, **без имён**), `entries` (таймкоды **без имён**), `powered` |
+
+- **СОГЛАСОВАНО.** Ответ **безличный**: ни имён игроков, ни ролей, ни заражения.
+- **СОГЛАСОВАНО.** При выключенном генераторе терминал недоступен: `powered: false` либо отказ
+  `TERMINAL_UNPOWERED`.
+- **ПРЕДЛАГАЕТСЯ.** Запись `Взаимодействие с урной, Сектор X` формируется одинаково для проверки
+  мирным и для сброса улики предателем.
+
+## 27.7. Шлюз: голосование и готовность
+
+| Направление     | Тип (планируемый)      | Payload (планируемый)                                                            |
+| --------------- | ---------------------- | -------------------------------------------------------------------------------- |
+| Client → Server | `match:airlock:ready`  | `matchId`                                                                        |
+| Client → Server | `match:airlock:vote`   | `matchId`, `action` (`skip`/`eject`), `targetParticipantId` (только для `eject`) |
+| Server → Client | `match:airlock:state`  | `phase`, `remainingMs`, `votes`, `eligibleActions`                               |
+| Server → Client | `match:airlock:result` | `outcome` (`passed`/`skipped`/`ejected`), `ejectedParticipantId` (**без роли**)  |
+
+- **СОГЛАСОВАНО.** Голосование **опционально**; таймер шлюза 90–120 сек, кнопка досрочной готовности
+  доступна всегда.
+- **СОГЛАСОВАНО.** Изгнание **не раскрывает роль** изгнанного.
+- **СОГЛАСОВАНО.** Датчик дезактивации даёт **общее предупреждение без имени**.
+- **ПРЕДЛАГАЕТСЯ.** `match:airlock:state` — единственный источник оставшегося времени: клиент не
+  считает таймер сам.
+
+## 27.8. Пост-матч: догадки и хронология
+
+| Направление     | Тип (планируемый)          | Payload (планируемый)                                       |
+| --------------- | -------------------------- | ----------------------------------------------------------- |
+| Client → Server | `match:postgame:guess`     | `guess` (`carrierParticipantId`?, `traitorParticipantIds`?) |
+| Server → Client | `match:postgame:guess:ack` | `accepted`                                                  |
+| Server → Client | `match:postgame:reveal`    | `roles`, `timeline` (4–6 событий), `result`                 |
+
+- **СОГЛАСОВАНО.** Догадки фиксируются в `postgame_guess` при **скрытых** ролях и **не** раскрываются
+  до `postgame_reveal`.
+- **СОГЛАСОВАНО.** `timeline` содержит 4–6 ключевых событий цикла без технических внутренних полей.
+- **ПРЕДЛАГАЕТСЯ.** Приватные сведения (результаты проверок Детектива, искажения Носителя) в
+  хронологию **не** попадают по умолчанию.
+
+## 27.9. Матрица приватности новых сообщений
+
+| Сообщение                  | Кому видно                     | Содержит скрытое?                             |
+| -------------------------- | ------------------------------ | --------------------------------------------- |
+| `scene:hold:state`         | инициатор + наблюдатели в зоне | нет                                           |
+| `scene:hold:result`        | инициатор                      | нет (кроме факта саботажа — только по правам) |
+| `scene:item:state`         | **только владелец**            | только свой активный/скрытый слот             |
+| `scene:scan:result`        | **только детектив**            | да — приватная улика                          |
+| `scene:perception:distort` | **только носитель**            | да — приватное искажение                      |
+| `scene:terminal:summary`   | читатель терминала             | нет — записи безличные                        |
+| `match:airlock:state`      | все участники                  | нет                                           |
+| `match:airlock:result`     | все участники                  | нет — роль изгнанного не раскрывается         |
+| `match:postgame:guess:ack` | автор догадки                  | нет                                           |
+| `match:postgame:reveal`    | все участники                  | да — раскрытие по завершении матча            |
+
+## 27.10. Ошибки v1
+
+- **ПРЕДЛАГАЕТСЯ.** Дополнительные коды `WsErrorCode` для v1: `INTERACTION_OUT_OF_RANGE`,
+  `INTERACTION_BUSY`, `INTERACTION_NOT_ALLOWED`, `ITEM_NOT_AVAILABLE`, `ITEM_ALREADY_HELD`,
+  `SCAN_COOLDOWN`, `SCAN_NOT_ALLOWED`, `TERMINAL_UNPOWERED`, `AIRLOCK_ACTION_INVALID`,
+  `POSTGAME_NOT_ACCEPTING_GUESSES`.
+- Ошибки расширяют существующий `WsErrorPayload` (§5.4) и не вводят новый формат.
+
+## 27.11. Что остаётся вне протокола v1
+
+- чат, шёпот, личные сообщения и физические записки (§12) — **вне объёма v1**;
+- протокол Андрея (§14) — **DEFERRED (post-v1)**;
+- Observer-команды и Developer tooling (§15) — **вне объёма v1**, кроме read-only проекции;
+- куклы и их локальные стимулы (§10 `WORLD_SIMULATION.md`) — **DEFERRED (post-v1)**.
+
+---
+
+# 28. Краткий итог
 
 Целевой сетевой протокол МНЕМОСИН строится вокруг одного авторитетного сервера и нескольких разных семантик сообщений:
 
@@ -1789,9 +1955,11 @@ Gateway не должен реализовывать доменные игров
 2. **Scene replication** — временные role-specific keyframes/deltas, сглаживаемые клиентом.
 3. **COLD commands** — идемпотентные действия с проверкой права и state, commit через StateService.
 4. **Durable events** — значимые факты партии, надёжно фиксируемые и проецируемые согласно privacy policy.
-5. **Chat/Andrew** — адресная доменная доставка, рассчитанная сервером.
+5. **Chat/Andrew** — адресная доменная доставка, рассчитанная сервером; **вне объёма v1** (chat) и **DEFERRED (post-v1)** (Андрей).
 6. **Observer** — отдельная omniscient read projection и отдельно защищённые God Actions.
 7. **Developer** — отдельные диагностические данные, не смешанные с игровым Observer.
+8. **Механики v1** (`hold`, предметы, сканирование, терминал, шлюз, пост-матч) — планируемые
+   сообщения §27; они сохраняют envelope, privacy-before-serialization и правила доставки.
 
 WebSocket обеспечивает транспорт и порядок сообщений в соединении, но не заменяет серверную авторитетность, доменную идемпотентность, durable commit или projection security.
 
