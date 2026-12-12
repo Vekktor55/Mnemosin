@@ -219,10 +219,11 @@ export class V1Session implements WsV1MatchPort {
     this.completeProtocolReads();
 
     // Шторм `match:v1:state` на каждом тике запрещён: публикуем только при реальном
-    // изменении состояния либо троттлингом 5 Гц, когда идёт активный hold/scan.
+    // изменении состояния либо троттлингом 5 Гц, когда идёт активный hold/scan
+    // либо матч в фазе шлюза (там клиенту нужен живой таймер голосования).
     const signature = this.computeStateSignature();
     const changed = signature !== this.lastPublishedSignature;
-    const throttled = this.hasActiveHoldOrScan() && now - this.lastPublishedAtMs >= this.publishThrottleMs;
+    const throttled = this.needsPeriodicPublish() && now - this.lastPublishedAtMs >= this.publishThrottleMs;
     if (changed || throttled) this.publishAll(now);
   }
 
@@ -562,8 +563,15 @@ export class V1Session implements WsV1MatchPort {
     ].join('|');
   }
 
-  /** Есть ли активное удержание или контактная проверка: только им нужен троттлинг. */
-  private hasActiveHoldOrScan(): boolean {
+  /**
+   * Нужна ли периодическая публикация с троттлингом.
+   *
+   * Активное удержание или контактная проверка требуют живого прогресса, а фаза
+   * шлюза — живого таймера голосования (`airlock.remainingMs`): без периодической
+   * рассылки клиент видел бы застывший обратный отсчёт до конца голосования.
+   */
+  private needsPeriodicPublish(): boolean {
+    if (this.lifecycle.getState().phase === 'airlock') return true;
     const world = this.mechanics.getWorldState();
     if (world.holds.size > 0) return true;
     return [...world.scans.values()].some((scan) => !scan.cancelled && scan.elapsedMs < scan.durationMs);

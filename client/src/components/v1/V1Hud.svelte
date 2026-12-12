@@ -277,6 +277,7 @@
           airlock={snapshot.airlock}
           participants={publicView.participants}
           {ownParticipantId}
+          isObserver={observer !== null}
           onReady={ready}
           onVote={vote}
         />

@@ -5,11 +5,13 @@
     airlock: V1AirlockState;
     participants: readonly V1PublicParticipantView[];
     ownParticipantId: string;
+    /** Наблюдатель не голосует и не подтверждает готовность: только следит за шлюзом. */
+    isObserver: boolean;
     onReady: () => void;
     onVote: (action: 'skip' | 'eject', targetParticipantId?: ParticipantId) => void;
   }
 
-  let { airlock, participants, ownParticipantId, onReady, onVote }: Props = $props();
+  let { airlock, participants, ownParticipantId, isObserver, onReady, onVote }: Props = $props();
 
   const active = $derived(participants.filter((participant) => participant.status === 'active'));
   const observers = $derived(participants.filter((participant) => participant.status === 'observer'));
@@ -26,22 +28,24 @@
   {#if airlock.deactivationSensor.evidenceDetected}
     <div class="sensor-warning">Датчик: обнаружена остаточная улика</div>
   {/if}
-  <div class="vote-actions">
-    <button type="button" onclick={() => onVote('skip')} disabled={airlock.vote.status === 'resolved'}>Пропустить</button>
-    {#each active as participant (participant.participantId)}
-      {#if participant.participantId !== ownParticipantId}
-        <button
-          type="button"
-          onclick={() => onVote('eject', participant.participantId)}
-          disabled={airlock.vote.status === 'resolved'}
-        >
-          Изгнать {participant.participantId.slice(0, 8)}
-        </button>
-      {/if}
-    {/each}
-  </div>
-  {#if !airlock.earlyReadyRequested}
-    <button type="button" class="ready-button" onclick={onReady}>Готов продолжить</button>
+  {#if !isObserver}
+    <div class="vote-actions">
+      <button type="button" onclick={() => onVote('skip')} disabled={airlock.vote.status === 'resolved'}>Пропустить</button>
+      {#each active as participant (participant.participantId)}
+        {#if participant.participantId !== ownParticipantId}
+          <button
+            type="button"
+            onclick={() => onVote('eject', participant.participantId)}
+            disabled={airlock.vote.status === 'resolved'}
+          >
+            Изгнать {participant.participantId.slice(0, 8)}
+          </button>
+        {/if}
+      {/each}
+    </div>
+    {#if !airlock.earlyReadyRequested}
+      <button type="button" class="ready-button" onclick={onReady}>Готов продолжить</button>
+    {/if}
   {/if}
   <div class="observers">
     Наблюдатели: {observers.length === 0 ? 'нет' : observers.map((participant) => participant.participantId.slice(0, 8)).join(', ')}

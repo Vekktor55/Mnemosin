@@ -328,6 +328,30 @@ describe('A5 V1Session: персональная рассылка и домен�
     expect(countStates(civilianSocket) - beforeHold).toBe(2);
   });
 
+  it('обновляет таймер шлюза во время голосования', () => {
+    const { session, sockets } = createSession();
+    const civilianSocket = socketOf(sockets, civilian);
+
+    // Доводим матч до шлюза: этаж завершён, все участники дошли до зоны эвакуации.
+    session.lifecycle.completeFloor(NOW_MS);
+    session.lifecycle.markReachedAirlock(civilian, NOW_MS);
+    session.lifecycle.markReachedAirlock(carrier, NOW_MS);
+    session.lifecycle.markReachedAirlock(traitor, NOW_MS);
+    expect(session.lifecycle.getState().phase).toBe('airlock');
+
+    // Первый тик фиксирует новую фазу и пересобирает подпись состояния.
+    session.tick([], NOW_MS + 50);
+    const baseline = lastState(civilianSocket).payload.airlock?.remainingMs ?? 0;
+    expect(baseline).toBeGreaterThan(0);
+
+    // Дальше состояние не меняется: публикацию обеспечивает только троттлинг фазы шлюза.
+    const before = countStates(civilianSocket);
+    session.tick([], NOW_MS + 50 + runtimeConfig.realtime.publishThrottleMs);
+
+    expect(countStates(civilianSocket) - before).toBe(1);
+    expect(lastState(civilianSocket).payload.airlock?.remainingMs).toBeLessThan(baseline);
+  });
+
   it('отменяет активное удержание при отключении игрока', () => {
     const { session } = createSession();
 
