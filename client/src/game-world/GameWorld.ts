@@ -31,7 +31,8 @@ import {
 } from '@mnemosin/contracts';
 
 import { KeyboardInputController } from './movement/input.js';
-import { ClientPrediction } from './movement/prediction.js';
+import { ClientPrediction, predictionConfigFrom } from './movement/prediction.js';
+import { CLIENT_MOVEMENT_CONFIG } from './movement/movement-config.js';
 import { InterpolationBuffer } from './movement/interpolation.js';
 import type {
   GameWorldCanvasHost,
@@ -46,8 +47,6 @@ import { loadFloorVisuals } from './room/floor-visuals.js';
 import { setCollisionWorld, updatePortalState } from './collision.js';
 
 /** PROTOTYPE-ONLY: зеркало серверного HOT config (без импорта core/). */
-const PROTOTYPE_SPEED_CELLS_PER_SECOND = 2;
-const PROTOTYPE_FIXED_DT_SECONDS = 0.05;
 const PROTOTYPE_INTERPOLATION_DELAY_MS = 100;
 const PROTOTYPE_EXTRAPOLATION_LIMIT_MS = 100;
 const PROTOTYPE_INTERPOLATION_BUFFER_SIZE = 32;
@@ -293,6 +292,8 @@ export class GameWorld {
     this.prediction.reconcile({
       lastProcessedInputSequence: ack.lastProcessedInputSequence,
       authoritativePosition: ack.authoritativePosition,
+      // Серверная скорость после инерции — источник истины для переигровки.
+      ...(ack.authoritativeVelocity === undefined ? {} : { authoritativeVelocity: ack.authoritativeVelocity }),
     });
   }
 
@@ -405,10 +406,7 @@ export class GameWorld {
         ? keyframe.projection.entities.find((entity) => entity.participantId === this.ownParticipantId)
         : undefined;
     const start = keyframe.ownActorState?.position ?? own?.position ?? { x: 0.5, y: 0.5 };
-    const prediction = new ClientPrediction(start, {
-      speedCellsPerSecond: PROTOTYPE_SPEED_CELLS_PER_SECOND,
-      fixedDtSeconds: PROTOTYPE_FIXED_DT_SECONDS,
-    });
+    const prediction = new ClientPrediction(start, predictionConfigFrom(CLIENT_MOVEMENT_CONFIG));
     if (keyframe.lastProcessedInputSequence !== undefined) {
       prediction.reconcile({
         lastProcessedInputSequence: keyframe.lastProcessedInputSequence,

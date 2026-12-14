@@ -30,7 +30,9 @@ const STREAM_2 = InputStreamId.parse('00000000-0000-4000-8000-000000000202');
 const STREAM_3 = InputStreamId.parse('00000000-0000-4000-8000-000000000203');
 const CONFIG: HotRuntimeConfig = {
   movementSpeedCellsPerSecond: 2,
-  entityRadius: 0.2,
+  accelerationSeconds: 0.12,
+  decelerationSeconds: 0.08,
+  entityRadius: 0.3,
   collisionEpsilon: 1e-9,
   inputLeaseTicks: 100,
 };
@@ -43,6 +45,15 @@ function makeRuntime(options: Partial<HotRuntimeOptions> = {}): HotRuntime {
     ...options,
   });
 }
+
+/**
+ * Инерция движения: после первого тика скорость = maxSpeed · dt / accelerationSeconds,
+ * после второго — удвоенная, дальше разгон выходит на максимум.
+ */
+const FIRST_TICK_SPEED = (CONFIG.movementSpeedCellsPerSecond * FIXED_DT) / CONFIG.accelerationSeconds;
+const FIRST_TICK_STEP = FIRST_TICK_SPEED * FIXED_DT;
+const SECOND_TICK_SPEED = FIRST_TICK_SPEED * 2;
+const SECOND_TICK_STEP = SECOND_TICK_SPEED * FIXED_DT;
 
 function input(stream: string, sequence: number, x: number, y: number) {
   return { inputStreamId: stream, inputSequence: sequence, input: { directionX: x, directionY: y } };
@@ -70,15 +81,16 @@ describe('P04 HOT clock и authoritative movement', () => {
     const horizontal = makeRuntime();
     horizontal.receiveInput(PLAYER_1, input(STREAM_1, 1, 1, 0));
     horizontal.tick();
-    expect(player(horizontal).position.x).toBeCloseTo(0.6, 10);
+    // Первый тик — только разгон: скорость ещё не максимальная.
+    expect(player(horizontal).position.x).toBeCloseTo(0.5 + FIRST_TICK_STEP, 10);
     expect(player(horizontal).position.y).toBe(2.5);
-    expect(player(horizontal).velocity.x).toBeCloseTo(2, 10);
+    expect(player(horizontal).velocity.x).toBeCloseTo(FIRST_TICK_SPEED, 10);
 
     const vertical = makeRuntime();
     vertical.receiveInput(PLAYER_1, input(STREAM_1, 1, 0, -1));
     vertical.tick();
-    expect(player(vertical).position.x).toBe(0.5);
-    expect(player(vertical).position.y).toBeCloseTo(2.4, 10);
+    expect(vertical.getState().players[0]?.position.x).toBe(0.5);
+    expect(player(vertical).position.y).toBeCloseTo(2.5 - FIRST_TICK_STEP, 10);
   });
 
   it('нормализует диагональ: длина displacement равна осевому', () => {
@@ -86,9 +98,9 @@ describe('P04 HOT clock и authoritative movement', () => {
     runtime.receiveInput(PLAYER_1, input(STREAM_1, 1, 1, 1));
     runtime.tick();
     const position = player(runtime).position;
-    expect(position.x - 0.5).toBeCloseTo(0.1 / Math.sqrt(2), 10);
-    expect(position.y - 2.5).toBeCloseTo(0.1 / Math.sqrt(2), 10);
-    expect(Math.hypot(position.x - 0.5, position.y - 2.5)).toBeCloseTo(0.1, 10);
+    expect(position.x - 0.5).toBeCloseTo(FIRST_TICK_STEP / Math.sqrt(2), 10);
+    expect(position.y - 2.5).toBeCloseTo(FIRST_TICK_STEP / Math.sqrt(2), 10);
+    expect(Math.hypot(position.x - 0.5, position.y - 2.5)).toBeCloseTo(FIRST_TICK_STEP, 10);
   });
 
   it('held direction сохраняется между тиками, явный zero останавливает', () => {
@@ -97,7 +109,8 @@ describe('P04 HOT clock и authoritative movement', () => {
     runtime.tick();
     runtime.tick();
     runtime.tick();
-    expect(player(runtime).position.x).toBeCloseTo(0.8, 10);
+    // Разгон: 0.5 + step1 + step2 + полный шаг на максимальной скорости.
+    expect(player(runtime).position.x).toBeCloseTo(0.5 + FIRST_TICK_STEP + SECOND_TICK_STEP + 0.1, 10);
     runtime.receiveInput(PLAYER_1, input(STREAM_1, 2, 0, 0));
     runtime.tick();
     const stopped = player(runtime).position.x;
@@ -111,10 +124,15 @@ describe('P04 HOT clock и authoritative movement', () => {
     runtime.receiveInput(PLAYER_1, input(STREAM_1, 1, 1, 0));
     runtime.tick();
     runtime.tick();
-    expect(player(runtime).position.x).toBeCloseTo(0.7, 10);
+    expect(player(runtime).position.x).toBeCloseTo(0.5 + FIRST_TICK_STEP + SECOND_TICK_STEP, 10);
     runtime.tick();
-    expect(player(runtime).position.x).toBeCloseTo(0.7, 10);
+    // После истечения lease направление обнуляется, но скорость ещё тормозит.
+    expect(player(runtime).position.x).toBeGreaterThan(0.5 + FIRST_TICK_STEP + SECOND_TICK_STEP);
     expect(player(runtime).direction).toEqual({ directionX: 0, directionY: 0 });
+    const braking = player(runtime).position.x;
+    runtime.tick();
+    expect(player(runtime).position.x).toBe(braking);
+    expect(player(runtime).velocity).toEqual({ x: 0, y: 0 });
   });
 
   it('выдаёт контрактный cumulative ACK с authoritative position/velocity', () => {
@@ -149,7 +167,7 @@ describe('P04 movement input · sequence, streams и недоверенные п
     });
     runtime.tick();
     expect(player(runtime).direction).toEqual({ directionX: 1, directionY: 0 });
-    expect(player(runtime).position.x).toBeCloseTo(0.6, 10);
+    expect(player(runtime).position.x).toBeCloseTo(0.5 + FIRST_TICK_STEP, 10);
   });
 
   it('несколько fresh inputs применяются в arrival order; ACK подтверждает последний', () => {
@@ -158,7 +176,7 @@ describe('P04 movement input · sequence, streams и недоверенные п
     runtime.receiveInput(PLAYER_1, input(STREAM_1, 2, 0, -1));
     const result = runtime.tick();
     expect(player(runtime).position.x).toBe(0.5);
-    expect(player(runtime).position.y).toBeCloseTo(2.4, 10);
+    expect(player(runtime).position.y).toBeCloseTo(2.5 - FIRST_TICK_STEP, 10);
     expect(result.acknowledgements[0]?.lastProcessedInputSequence).toBe(2);
   });
 
@@ -171,7 +189,7 @@ describe('P04 movement input · sequence, streams и недоверенные п
       reason: 'inactive_stream',
     });
     runtime.tick();
-    expect(player(runtime).position.x).toBeCloseTo(0.7, 10);
+    expect(player(runtime).position.x).toBeCloseTo(0.5 + FIRST_TICK_STEP + SECOND_TICK_STEP, 10);
 
     runtime.activateInputStream(PLAYER_1, STREAM_2);
     expect(player(runtime).direction).toEqual({ directionX: 0, directionY: 0 });
@@ -181,7 +199,8 @@ describe('P04 movement input · sequence, streams и недоверенные п
     });
     expect(runtime.receiveInput(PLAYER_1, input(STREAM_2, 0, -1, 0))).toMatchObject({ accepted: true });
     runtime.tick();
-    expect(player(runtime).position.x).toBeCloseTo(0.6, 10);
+    // Новый stream обнуляет скорость: разгон начинается заново (от текущей точки).
+    expect(player(runtime).position.x).toBeCloseTo(0.5 + SECOND_TICK_STEP, 10);
   });
 
   it('повторная активация того же stream не сбрасывает последовательность', () => {
@@ -235,7 +254,7 @@ describe('P04 movement input · sequence, streams и недоверенные п
     };
     runtime.receiveInput(PLAYER_1, spoofedMove);
     runtime.tick();
-    expect(player(runtime).position.x).toBeCloseTo(0.6, 10);
+    expect(player(runtime).position.x).toBeCloseTo(0.5 + FIRST_TICK_STEP, 10);
     expect(player(runtime).position.y).toBe(2.5);
   });
 
@@ -296,6 +315,10 @@ describe('P04 runtime config и tick diagnostics', () => {
   it.each([
     ['movementSpeedCellsPerSecond', 0],
     ['movementSpeedCellsPerSecond', Number.NaN],
+    ['accelerationSeconds', 0],
+    ['accelerationSeconds', Number.NaN],
+    ['decelerationSeconds', 0],
+    ['decelerationSeconds', Number.NaN],
     ['entityRadius', 0],
     ['collisionEpsilon', 0],
     ['collisionEpsilon', 0.3],

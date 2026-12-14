@@ -88,38 +88,38 @@ describe('resolveOccludedRoomIds (G2, полуоткрытые интервал�
   });
 
   it('внутри обычной комнаты (Холл) определяется её roomId', () => {
-    expect(roomIdsAt(13.5, 3.5)).toEqual(['hall']);
+    expect(roomIdsAt(20.5, 3.5)).toEqual(['hall']);
   });
 
   it('внутри Г-образной комнаты (Ресепшен) срабатывает любой из двух прямоугольников', () => {
-    // Первый прямоугольник: 10..16 × 6..10.
-    expect(roomIdsAt(12, 8)).toEqual(['reception']);
-    // Второй «хвост» Г-образной комнаты: 10..13 × 10..12.
-    expect(roomIdsAt(11, 11)).toEqual(['reception']);
+    // Первый прямоугольник: 15..24 × 9..15.
+    expect(roomIdsAt(18, 12)).toEqual(['reception']);
+    // Второй «хвост» Г-образной комнаты: 15..20 × 15..18.
+    expect(roomIdsAt(17, 16)).toEqual(['reception']);
   });
 
   it('вне второго прямоугольника Г-образной комнаты стена не срабатывает', () => {
-    // x=14 вне «хвоста» (maxX=13) и вне первого прямоугольника (maxY=10):
+    // x=21 вне «хвоста» (maxX=20) и вне первого прямоугольника (maxY=15):
     // «Ресепшен» не срабатывает (в этой точке находится другая комната).
-    const ids = roomIdsAt(14, 11);
+    const ids = roomIdsAt(21, 16);
     expect(ids).not.toContain('reception');
     expect(ids).toEqual(['admin_office']);
   });
 
   it('вне всех комнат не определяется ни одной стены', () => {
-    expect(roomIdsAt(0.5, 19.5)).toEqual([]);
+    expect(roomIdsAt(0.5, 29.5)).toEqual([]);
   });
 
   it('на границе: min включается, max исключается', () => {
-    expect(isInsideOcclusionRect(12, 1, { minX: 12, minY: 1, maxX: 15, maxY: 6 })).toBe(true);
-    expect(isInsideOcclusionRect(15, 1, { minX: 12, minY: 1, maxX: 15, maxY: 6 })).toBe(false);
-    expect(isInsideOcclusionRect(12, 6, { minX: 12, minY: 1, maxX: 15, maxY: 6 })).toBe(false);
-    expect(roomIdsAt(15, 3)).toEqual([]);
+    expect(isInsideOcclusionRect(18, 2, { minX: 18, minY: 2, maxX: 23, maxY: 9 })).toBe(true);
+    expect(isInsideOcclusionRect(23, 2, { minX: 18, minY: 2, maxX: 23, maxY: 9 })).toBe(false);
+    expect(isInsideOcclusionRect(18, 9, { minX: 18, minY: 2, maxX: 23, maxY: 9 })).toBe(false);
+    expect(roomIdsAt(23, 3)).toEqual([]);
   });
 
   it('на границе между соседними комнатами срабатывает только одна стена', () => {
-    // x=12 — minX «hall», но maxX «corridor_north» (10..12).
-    expect(roomIdsAt(12, 3)).toEqual(['hall']);
+    // x=18 — minX «hall», но maxX «corridor_north» (15..18).
+    expect(roomIdsAt(18, 3)).toEqual(['hall']);
   });
 });
 

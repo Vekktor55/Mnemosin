@@ -6,6 +6,8 @@ import {
 } from '@mnemosin/contracts';
 
 import type { ClientCollisionWorld } from '../collision.js';
+import { CHARACTER_VISUAL_CONFIG } from '../character/character-config.js';
+import { buildFloorShadowModel, type FloorShadowModel } from '../character/character-shadow.js';
 
 /**
  * Загрузка визуальных данных этажа на клиенте (Трек B).
@@ -48,6 +50,8 @@ export interface FloorVisualsPayload {
   readonly occlusionWalls: readonly FloorOcclusionWall[];
   /** Данные коллизий для клиентского предсказания (без visuals). */
   readonly collisionWorld?: ClientCollisionWorld;
+  /** Комнаты и источники света этажа — для динамических теней силуэта. */
+  readonly shadowModel: FloorShadowModel;
   /** Стартовая точка камеры (первый спавн манифеста). */
   readonly defaultCenter: { readonly x: number; readonly y: number };
 }
@@ -130,6 +134,7 @@ export async function loadFloorVisuals(
       projection: calibrationFrom(manifest),
       occlusionWalls,
       collisionWorld,
+      shadowModel: buildFloorShadowModel(manifest, CHARACTER_VISUAL_CONFIG),
       defaultCenter: centerFrom(manifest),
     };
   } catch {

@@ -10,6 +10,11 @@ interface CollisionHit {
 export interface HotMovementResult {
   readonly position: WorldPosition;
   readonly collided: boolean;
+  /**
+   * Нормаль ПЕРВОГО контакта (наружу от препятствия) — по ней гасится
+   * компонента скорости, направленная в стену. `null`, если контакта не было.
+   */
+  readonly normal: WorldPosition | null;
 }
 
 function dot(a: WorldPosition, b: WorldPosition): number {
@@ -139,6 +144,7 @@ export function moveCircleWithCollisions(
   let position = { ...start };
   let remaining = { ...displacement };
   let collided = false;
+  let firstNormal: WorldPosition | null = null;
 
   for (let iteration = 0; iteration < 8; iteration += 1) {
     if (remaining.x === 0 && remaining.y === 0) break;
@@ -150,6 +156,7 @@ export function moveCircleWithCollisions(
     }
 
     collided = true;
+    if (firstNormal === null) firstNormal = hit.normal;
     const remainingLength = Math.hypot(remaining.x, remaining.y);
     const travelTime = Math.max(0, hit.time - epsilon / Math.max(remainingLength, epsilon));
     // Отступаем по уже проверенному лучу, а не выталкиваемся в соседнее препятствие.
@@ -164,5 +171,5 @@ export function moveCircleWithCollisions(
     }
   }
 
-  return { position, collided };
+  return { position, collided, normal: firstNormal };
 }

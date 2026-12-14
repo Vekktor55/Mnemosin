@@ -102,7 +102,9 @@ test('собственное движение немедленно, стена �
   await page.waitForTimeout(200);
 
   await page.keyboard.down('ArrowRight');
-  await expect.poll(async () => (await requireMetrics(page)).authoritativeX).toBeGreaterThan(0.75);
+  // Радиус 0.30 останавливает центр на x=0.70 перед стеной gx=1.
+  // Ожидание контакта одновременно доказывает движение от спавна x=0.50.
+  await expect.poll(async () => (await requireMetrics(page)).authoritativeX).toBeCloseTo(0.7, 2);
   await page.keyboard.up('ArrowRight');
   await page.waitForTimeout(350);
 

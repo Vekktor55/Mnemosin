@@ -25,7 +25,9 @@ import type { ColdTestDb } from './cold-test-setup.js';
 const pack = parseWorldPack(readFileSync(join(process.cwd(), 'tests/fixtures/worldpack.v4.test.json'), 'utf8'));
 export const RECOVERY_CONFIG: HotRuntimeConfig = {
   movementSpeedCellsPerSecond: 2,
-  entityRadius: 0.2,
+  accelerationSeconds: 0.12,
+  decelerationSeconds: 0.08,
+  entityRadius: 0.3,
   collisionEpsilon: 1e-9,
   inputLeaseTicks: 100,
 };

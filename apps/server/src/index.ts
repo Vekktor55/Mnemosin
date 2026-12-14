@@ -10,11 +10,17 @@ export {
   prototypeStaticScene,
   prototypeColdScene,
   prototypeRealtimeLimits,
+  prototypeHotRuntimeConfig,
   PrototypeHotMatch,
-  PROTOTYPE_HOT_RUNTIME_CONFIG,
   type PrototypeHotPlayer,
   type PrototypeWsOptions,
 } from './hot-wiring.js';
+export {
+  loadMovementConfig,
+  MovementConfigSchema,
+  MOVEMENT_CONFIG_PATH,
+  type MovementConfig,
+} from './movement-config.js';
 export { V1Session, prototypeFloorManifests, type V1SessionOptions, type V1SessionPlayer } from './v1-session.js';
 export {
   loadV1RuntimeConfig,

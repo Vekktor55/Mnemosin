@@ -8,6 +8,7 @@ import {
 import { moveCircleWithCollisions } from './collision.js';
 import { FIXED_DT } from './constants.js';
 import type { HotWorldGeometry } from './geometry.js';
+import { dampVelocityAtNormal, stepDriveVelocity } from './inertia.js';
 import type { HotPlayerState, HotQueuedInput, HotRuntimeConfig, HotSimulationState, HotStepResult } from './types.js';
 
 /** Только направление: любой ненулевой вектор приводится к единичной длине. */
@@ -78,21 +79,30 @@ export function runHotSimulationStep(
       mutable.direction = { directionX: 0, directionY: 0 };
     }
 
-    const intendedVelocity = {
+    const targetVelocity = {
       x: player.direction.directionX * config.movementSpeedCellsPerSecond,
       y: player.direction.directionY * config.movementSpeedCellsPerSecond,
     };
+    // Инерция: скорость подтягивается к целевой за accelerationSeconds/decelerationSeconds.
+    const driveVelocity = stepDriveVelocity(
+      player.velocity,
+      targetVelocity,
+      {
+        accelerationSeconds: config.accelerationSeconds,
+        decelerationSeconds: config.decelerationSeconds,
+        maxSpeedCellsPerSecond: config.movementSpeedCellsPerSecond,
+      },
+      FIXED_DT,
+    );
     const movement = moveCircleWithCollisions(
       player.position,
-      { x: intendedVelocity.x * FIXED_DT, y: intendedVelocity.y * FIXED_DT },
+      { x: driveVelocity.x * FIXED_DT, y: driveVelocity.y * FIXED_DT },
       config.entityRadius,
       config.collisionEpsilon,
       geometry,
     );
-    mutable.velocity = {
-      x: (movement.position.x - player.position.x) / FIXED_DT,
-      y: (movement.position.y - player.position.y) / FIXED_DT,
-    };
+    // Компонента скорости в стену гасится: остаётся только касательная (скольжение).
+    mutable.velocity = dampVelocityAtNormal(driveVelocity, movement.normal);
     mutable.position = movement.position;
   }
 

@@ -12,6 +12,10 @@ import type {
 /** Все численные значения здесь — PROTOTYPE-ONLY, а не игровой баланс. */
 export interface HotRuntimeConfig {
   readonly movementSpeedCellsPerSecond: number;
+  /** Время разгона до максимальной скорости, с (инерция движения). */
+  readonly accelerationSeconds: number;
+  /** Время торможения до нуля, с (инерция движения). */
+  readonly decelerationSeconds: number;
   readonly entityRadius: number;
   readonly collisionEpsilon: number;
   /** Число логических тиков без свежего input до автоматической остановки. */
@@ -22,7 +26,11 @@ export interface HotPlayerState {
   readonly participantId: ParticipantId;
   readonly position: WorldPosition;
   readonly direction: MovementInput;
-  /** Фактическое перемещение за последний завершённый тик, делённое на FIXED_DT. */
+  /**
+   * Команда скорости с инерцией: текущая скорость после разгона/торможения и
+   * гашения о стену. Именно она уходит в ACK (authoritativeVelocity), поэтому
+   * клиент восстанавливает ровно то же состояние при reconciliation.
+   */
   readonly velocity: WorldPosition;
   readonly activeInputStreamId: InputStreamId | null;
   readonly lastProcessedInputSequence: InputSequence | null;

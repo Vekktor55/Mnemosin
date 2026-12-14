@@ -9,8 +9,9 @@
  * чуть раньше authoritative runtime, а не заходит внутрь его препятствий.
  */
 import type { WorldPosition } from '@mnemosin/contracts';
+import { CLIENT_MOVEMENT_CONFIG } from './movement/movement-config.js';
 
-export const COLLISION_RADIUS = 0.2;
+export const COLLISION_RADIUS = CLIENT_MOVEMENT_CONFIG.playerRadius;
 export const COLLISION_EPSILON = 1e-4;
 export const CLIENT_EFFECTIVE_RADIUS = COLLISION_RADIUS + COLLISION_EPSILON;
 
@@ -346,10 +347,11 @@ function moveCircleWithCollisions(
   radius: number,
   epsilon: number,
   geometry: CollisionWorldInternal,
-): { readonly position: WorldPosition; readonly collided: boolean } {
+): { readonly position: WorldPosition; readonly collided: boolean; readonly normal: WorldPosition | null } {
   let position = { ...start };
   let remaining = { ...displacement };
   let collided = false;
+  let firstNormal: WorldPosition | null = null;
 
   for (let iteration = 0; iteration < 8; iteration += 1) {
     if (remaining.x === 0 && remaining.y === 0) break;
@@ -361,6 +363,7 @@ function moveCircleWithCollisions(
     }
 
     collided = true;
+    if (firstNormal === null) firstNormal = hit.normal;
     const remainingLength = Math.hypot(remaining.x, remaining.y);
     const travelTime = Math.max(0, hit.time - epsilon / Math.max(remainingLength, epsilon));
     position = {
@@ -374,10 +377,15 @@ function moveCircleWithCollisions(
     }
   }
 
-  return { position, collided };
+  return { position, collided, normal: firstNormal };
 }
 
-/** Разрешение предсказанного движения той же swept-circle математикой, что и на сервере. */
+/**
+ * Разрешение предсказанного движения той же swept-circle математикой, что и на сервере.
+ *
+ * `normal` — нормаль ПЕРВОГО контакта (наружу от препятствия): по ней клиент
+ * гасит компоненту скорости, направленную в стену, точно как сервер.
+ */
 export function resolveClientMovement(
   fromX: number,
   fromY: number,
@@ -385,9 +393,9 @@ export function resolveClientMovement(
   dy: number,
   radius: number,
   world: ClientCollisionWorld | null,
-): { readonly x: number; readonly y: number; readonly hit: boolean } {
+): { readonly x: number; readonly y: number; readonly hit: boolean; readonly normal: WorldPosition | null } {
   if (world === null || (dx === 0 && dy === 0)) {
-    return { x: fromX + dx, y: fromY + dy, hit: false };
+    return { x: fromX + dx, y: fromY + dy, hit: false, normal: null };
   }
 
   const geometry = internalFor(world);
@@ -401,7 +409,7 @@ export function resolveClientMovement(
     COLLISION_EPSILON,
     geometry,
   );
-  return { x: result.position.x, y: result.position.y, hit: result.collided };
+  return { x: result.position.x, y: result.position.y, hit: result.collided, normal: result.normal };
 }
 
 export function setCollisionWorld(world: ClientCollisionWorld): void {

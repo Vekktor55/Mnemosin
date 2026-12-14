@@ -18,14 +18,25 @@ import {
   type WsStaticScene,
 } from '@mnemosin/gateway-ws';
 import { V1Session, type V1SessionOptions } from './v1-session.js';
+import { loadMovementConfig, type MovementConfig } from './movement-config.js';
+import { resolveProjectRoot } from './project-root.js';
 
-/** PROTOTYPE-ONLY: P04 movement tuning; не клиентский сетевой контракт и не баланс. */
-export const PROTOTYPE_HOT_RUNTIME_CONFIG: HotRuntimeConfig = Object.freeze({
-  movementSpeedCellsPerSecond: 2,
-  entityRadius: 0.2,
-  collisionEpsilon: 1e-9,
-  inputLeaseTicks: 100,
-});
+/**
+ * PROTOTYPE-ONLY: P04 movement tuning; не клиентский сетевой контракт и не баланс.
+ *
+ * Числа приходят из внешнего конфига `assets/data/movement.json`: разгон и
+ * торможение — часть инерции движения, а не «зашитые» в формулу константы.
+ */
+export function prototypeHotRuntimeConfig(movement: MovementConfig): HotRuntimeConfig {
+  return Object.freeze({
+    movementSpeedCellsPerSecond: movement.speedCellsPerSecond,
+    accelerationSeconds: movement.accelerationSeconds,
+    decelerationSeconds: movement.decelerationSeconds,
+    entityRadius: movement.playerRadius,
+    collisionEpsilon: 1e-9,
+    inputLeaseTicks: 100,
+  });
+}
 
 export interface PrototypeHotPlayer {
   readonly participantId: Parameters<HotRuntime['activateInputStream']>[0];
@@ -55,18 +66,21 @@ export class PrototypeHotMatch implements WsHotMatchPort {
        */
       readonly matchId?: MatchId;
       readonly worldEpoch?: WorldEpoch;
+      /** Настройки движения; по умолчанию — `assets/data/movement.json`. */
+      readonly movement?: MovementConfig;
     },
     onDiagnostics?: (result: HotTickResult) => void,
   ) {
     const monotonicNow = () => performance.now();
     const matchId = options?.matchId ?? MatchId.parse(pack.manifest.floorId);
     const worldEpoch = options?.worldEpoch ?? WorldEpoch.parse(1);
+    const movement = options?.movement ?? loadMovementConfig(resolveProjectRoot());
     this.matchId = matchId;
     this.worldEpoch = worldEpoch;
     this.runtime = new HotRuntime({
       pack,
       players,
-      config: PROTOTYPE_HOT_RUNTIME_CONFIG,
+      config: prototypeHotRuntimeConfig(movement),
       now: monotonicNow,
       matchId,
       worldEpoch,
@@ -154,6 +168,8 @@ export interface PrototypeWsOptions extends Omit<WsGatewayDeps, 'hot' | 'scene' 
    */
   readonly matchId?: MatchId;
   readonly worldEpoch?: WorldEpoch;
+  /** Настройки движения; по умолчанию — `assets/data/movement.json`. */
+  readonly movement?: MovementConfig;
   /** Отдельный A5-порт; отсутствие опции сохраняет прежний P04–P06 gateway. */
   readonly v1?: Omit<V1SessionOptions, 'matchId' | 'players'>;
 }
@@ -164,6 +180,7 @@ export function createPrototypeWsGateway(
   const hot = new PrototypeHotMatch(options.pack, options.players, {
     ...(options.matchId !== undefined ? { matchId: options.matchId } : {}),
     ...(options.worldEpoch !== undefined ? { worldEpoch: options.worldEpoch } : {}),
+    ...(options.movement !== undefined ? { movement: options.movement } : {}),
   });
   const { v1: v1Options, ...gatewayOptions } = options;
   const v1 =

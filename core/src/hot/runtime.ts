@@ -49,6 +49,12 @@ function validateConfig(config: HotRuntimeConfig): void {
   if (!Number.isFinite(config.movementSpeedCellsPerSecond) || config.movementSpeedCellsPerSecond <= 0) {
     throw new Error('HOT config: movementSpeedCellsPerSecond должен быть положительным finite number');
   }
+  if (!Number.isFinite(config.accelerationSeconds) || config.accelerationSeconds <= 0) {
+    throw new Error('HOT config: accelerationSeconds должен быть положительным finite number');
+  }
+  if (!Number.isFinite(config.decelerationSeconds) || config.decelerationSeconds <= 0) {
+    throw new Error('HOT config: decelerationSeconds должен быть положительным finite number');
+  }
   if (!Number.isFinite(config.entityRadius) || config.entityRadius <= 0) {
     throw new Error('HOT config: entityRadius должен быть положительным finite number');
   }

@@ -10,8 +10,9 @@
  *  1. Комната — baked-спрайт из Blender (OBLIQUE_ROOM), зеркалённый под screenX = +x·tileWidth,
  *     с динамическим многоисточниковым освещением по Albedo + Normal + Data(AO, Height Z);
  *     примитивный drawStaticRoom оставлен как A/B-fallback (USE_BAKED_ROOM).
- *  2. Персонажи — многострочные синхронные спрайт-листы Albedo + Normal + AO (HERO_SHEET):
- *     ping-pong для idle, динамическое освещение от общих источников сцены.
+ *  2. Персонажи — 4/8-направленный спрайт-лист (hero-sheet.png + hero-sheet.json):
+ *     клипы idle/walk × направления манифеста, плавный facingAngle, якоря ног
+ *     и динамические тени силуэта от ламп комнаты.
  *
  * Рендер-цикл принадлежит GameWorld (независим от WebSocket); здесь только
  * отрисовка по мировым координатам через GridProjection.
@@ -23,8 +24,21 @@ import type { WorldPoint } from '../projection/GridProjection.js';
 import { OCCLUSION_FADE_MS, resolveOccludedRoomIds, stepOcclusionAlpha, computeWallSortY } from '../occlusion.js';
 import { OBLIQUE_ROOM } from '../room/oblique-room.js';
 import type { FloorVisualsPayload } from '../room/floor-visuals.js';
-// Требует client/src/game-world/character/hero-sheet.ts, созданный pack_sheet.py.
-import { HERO_SHEET } from '../character/hero-sheet.js';
+import { CHARACTER_VISUAL_CONFIG } from '../character/character-config.js';
+import {
+  CharacterAnimator,
+  characterAnimatorConfig,
+  type CharacterAnimationFrame,
+  type CharacterFrameAnchor,
+} from '../character/character-animator.js';
+import {
+  HERO_SHEET_IMAGE_URL,
+  HERO_SHEET_MANIFEST_URL,
+  parseHeroSheetManifest,
+  type HeroSheetManifest,
+} from '../character/hero-sheet.js';
+import { computeShadowCasts, type FloorShadowModel } from '../character/character-shadow.js';
+import { CLIENT_MOVEMENT_CONFIG } from '../movement/movement-config.js';
 import type { FloorOcclusionWall, SceneObject } from '@mnemosin/contracts';
 
 const DOOR_OPEN_COLOR = 0x3f9b5a;
@@ -35,8 +49,10 @@ const PLAYER_REMOTE_COLOR = 0xd07f7f;
 const PLAYER_REMOTE_TINT = 0xff9d9d;
 const PLAYER_SIZE = 0.5; // доля tileWidth (fallback-прямоугольник)
 const PLAYER_BODY_HEIGHT_FRACTION = 0.8; // доля tileDepth (fallback-прямоугольник)
-const IDLE_FPS = 18; // частота кадров 250-кадрового дыхания (ping-pong)
-const MOVE_EPSILON = 1e-4; // порог «персонаж движется» в мировых юнитах за кадр
+/** Сглаживание скорости персонажа для анимации (мс): гасит «ступеньки» шага симуляции. */
+const PLAYER_VELOCITY_SMOOTHING_MS = 50;
+/** Максимальный интервал между обновлениями игрока (мс) — защита от скачка после паузы. */
+const MAX_PLAYER_UPDATE_DT_MS = 250;
 
 // Динамическое освещение сцены (комната + персонажи)
 const USE_DYNAMIC_LIGHT = true;
@@ -45,6 +61,14 @@ const MAX_LIGHTS = 8;
 
 const DEFAULT_HERO_NORMAL_IMAGE = '/characters/hero-normal-sheet.png';
 const DEFAULT_HERO_AO_IMAGE = '/characters/hero-ao-sheet.png';
+
+/** Заглушка листа на время загрузки: аниматор не тикает, пока лист не пришёл. */
+const EMPTY_SHEET = Object.freeze({
+  frameWidth: 1,
+  frameHeight: 1,
+  animations: Object.freeze({}),
+  originAnchor: Object.freeze({ x: 0.5, y: 0.5 }),
+});
 
 const ROOM_LIGHT_FILES = {
   albedo: '/rooms/room-albedo.png',
@@ -385,19 +409,28 @@ const ROOM_LIGHT_FRAG = `
 
 interface PlayerSprite {
   readonly sprite: Sprite;
-  readonly shadow: Graphics;
-  dir: number; // индекс направления в HERO_SHEET.dirs (S,W,N,E)
-  moving: boolean;
-  t: number; // накопленное время текущего трека, с
+  /** Контактный AO-овал прямо под подошвами. */
+  readonly contactShadow: Graphics;
+  /** До двух теневых силуэтов от ламп комнаты. */
+  readonly shadowSprites: readonly Sprite[];
+  /** Пересоздаётся после загрузки спрайт-листа. */
+  animator: CharacterAnimator;
+  /** Сглаженная фактическая скорость после коллизий (не входной вектор клавиш). */
+  readonly velocity: { x: number; y: number };
   last: WorldPoint;
+  lastUpdateAtMs: number;
   own: boolean;
   lightFilter: Filter | null;
   charUniforms: UniformGroup | null;
 }
 
-interface CharacterTrack {
-  walk: Texture[];
-  idle: Texture[];
+/** Готовый к отрисовке клип спрайт-листа: нарезка кадров + якоря ног. */
+interface CharacterClipRuntime {
+  readonly key: string;
+  readonly textures: readonly Texture[];
+  readonly anchors: readonly CharacterFrameAnchor[];
+  readonly fps: number;
+  readonly loop: boolean;
 }
 
 export class PixiRenderer {
@@ -406,8 +439,11 @@ export class PixiRenderer {
   private world: Container | null = null;
   private readonly players = new Map<string, PlayerSprite>();
   private readonly sceneObjectSprites: Graphics[] = [];
-  private tracks: CharacterTrack[] | null = null;
-  private readonly playerFootAnchors = new WeakMap<Texture, number>();
+  /** Клипы спрайт-листа персонажа (ключ → нарезка кадров). */
+  private readonly clips = new Map<string, CharacterClipRuntime>();
+  private sheet: HeroSheetManifest | null = null;
+  /** Комнаты и лампы этажа — для динамических теней силуэта. */
+  private shadowModel: FloorShadowModel = { rooms: [], lights: [] };
   private lastRenderAt = 0;
   private elapsedSec = 0;
 
@@ -489,6 +525,8 @@ export class PixiRenderer {
    */
   async setFloorVisuals(visuals: FloorVisualsPayload | null): Promise<void> {
     this.floorVisuals = visuals;
+    // Комнаты и лампы этажа нужны для динамических теней силуэта.
+    this.shadowModel = visuals?.shadowModel ?? { rooms: [], lights: [] };
     if (this.app !== null && this.world !== null) {
       await this.applyFloorVisuals();
     }
@@ -532,72 +570,101 @@ export class PixiRenderer {
     if (own) this.ownPlayerPosition = position;
     let entry = this.players.get(participantId);
     if (entry === undefined) {
-      // Contact shadow (ellipse under feet) - drawn first, so it renders under the character
-      const shadow = new Graphics();
-      shadow.roundPixels = true;
-      const shadowWidth = PLAYER_SIZE * 0.6 * tileWidth; // slightly narrower than character
-      const shadowHeight = shadowWidth * 0.35; // elliptical shadow
-      shadow.ellipse(0, 0, shadowWidth / 2, shadowHeight / 2);
-      shadow.fill({ color: 0x000000, alpha: 0.35 }); // semi-transparent black ellipse
-      this.world?.addChild(shadow);
-
-      const sprite = new Sprite();
-      sprite.roundPixels = true;
-      this.world?.addChild(sprite);
-      entry = {
-        sprite,
-        shadow,
-        dir: 0,
-        moving: false,
-        t: 0,
-        last: position,
-        own,
-        lightFilter: null,
-        charUniforms: null,
-      };
+      entry = this.createPlayerEntry(position, own);
       this.players.set(participantId, entry);
     }
 
-    const dx = position.x - entry.last.x;
-    const dy = position.y - entry.last.y;
-    const moving = Math.abs(dx) + Math.abs(dy) > MOVE_EPSILON;
-    let dir = entry.dir;
-    if (moving) {
-      // S,W,N,E: доминирующая ось мирового смещения
-      dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 3 : 1) : dy > 0 ? 0 : 2;
-    }
-    if (this.tracks !== null) dir = Math.min(dir, this.tracks.length - 1);
-    if (dir !== entry.dir || moving !== entry.moving || own !== entry.own) entry.t = 0;
-    entry.dir = dir;
-    entry.moving = moving;
-    entry.own = own;
+    const now = performance.now();
+    const dtMs = entry.lastUpdateAtMs === 0 ? 0 : Math.min(now - entry.lastUpdateAtMs, MAX_PLAYER_UPDATE_DT_MS);
+    entry.lastUpdateAtMs = now;
+    this.updateEntryVelocity(entry, position, dtMs);
     entry.last = position;
+    entry.own = own;
 
-    const track = this.currentTrack(entry);
-    if (track !== null && track.length > 0) {
-      this.ensurePlayerLightFilter(entry);
-      const tex = this.frameAt(track, entry.t, this.fpsFor(entry), !entry.moving);
-      entry.sprite.scale.set(1, 1); // сброс масштаба fallback-прямоугольника
-      entry.sprite.texture = tex;
-      this.syncPlayerFootAnchor(entry, tex);
-      entry.sprite.tint = own ? 0xffffff : PLAYER_REMOTE_TINT;
-      entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
-      this.syncPlayerFrameUV(entry, tex);
-    } else {
+    if (this.sheet === null) {
+      // Спрайт-лист не загрузился — примитивный прямоугольник вместо персонажа.
       entry.sprite.filters = null;
       entry.sprite.texture = Texture.WHITE;
       entry.sprite.width = PLAYER_SIZE * 0.5 * tileWidth;
       entry.sprite.height = PLAYER_BODY_HEIGHT_FRACTION * tileDepth;
       entry.sprite.anchor.set(0.5, 1); // нижняя кромка = точка контакта с полом
       entry.sprite.tint = own ? PLAYER_OWN_COLOR : PLAYER_REMOTE_COLOR;
+    } else {
+      this.ensurePlayerLightFilter(entry);
+      entry.sprite.scale.set(1, 1); // сброс масштаба fallback-прямоугольника
+      entry.sprite.tint = own ? 0xffffff : PLAYER_REMOTE_TINT;
+      entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
     }
+
     const screen = this.projection.worldToScreen(position);
     entry.sprite.position.set(...this.toPositionArgs(screen));
     // zIndex = worldY * 100 для корректной Y-сортировки с южными стенами
     entry.sprite.zIndex = Math.round(position.y * 100);
-    // The bottom opaque pixel and the shadow share exactly the same screenY.
-    entry.shadow.position.set(...this.toPositionArgs(screen));
-    entry.shadow.zIndex = entry.sprite.zIndex - 1;
+    // Контактный AO-овал стоит ровно под подошвами персонажа.
+    entry.contactShadow.position.set(...this.toPositionArgs(screen));
+    entry.contactShadow.zIndex = entry.sprite.zIndex - 1;
+  }
+
+  /** Создаёт спрайт персонажа, контактный AO-овал и тени силуэта. */
+  private createPlayerEntry(position: WorldPoint, own: boolean): PlayerSprite {
+    const { tileWidth, tileDepth } = this.projection.config;
+    // Contact AO (ellipse under feet) — слабый, чтобы ноги не «висели» под лампой.
+    const contactShadow = new Graphics();
+    contactShadow.roundPixels = true;
+    const shadowWidth = CHARACTER_VISUAL_CONFIG.contactShadowWidthTiles * tileWidth;
+    const shadowHeight = CHARACTER_VISUAL_CONFIG.contactShadowDepthTiles * tileDepth;
+    contactShadow.ellipse(0, 0, shadowWidth / 2, shadowHeight / 2);
+    contactShadow.fill({ color: 0x000000, alpha: CHARACTER_VISUAL_CONFIG.contactShadowAlpha });
+    this.world?.addChild(contactShadow);
+
+    const sprite = new Sprite();
+    sprite.roundPixels = true;
+    this.world?.addChild(sprite);
+
+    const shadowSprites: Sprite[] = [];
+    for (let index = 0; index < CHARACTER_VISUAL_CONFIG.maxShadowSprites; index += 1) {
+      const shadow = new Sprite();
+      shadow.roundPixels = true;
+      shadow.visible = false;
+      shadow.tint = 0x000000; // силуэт: та же текстура кадра, но чёрная
+      this.world?.addChild(shadow);
+      shadowSprites.push(shadow);
+    }
+
+    return {
+      sprite,
+      contactShadow,
+      shadowSprites,
+      animator: this.createAnimator(),
+      velocity: { x: 0, y: 0 },
+      last: position,
+      lastUpdateAtMs: 0,
+      own,
+      lightFilter: null,
+      charUniforms: null,
+    };
+  }
+
+  private createAnimator(): CharacterAnimator {
+    return new CharacterAnimator(
+      this.sheet ?? EMPTY_SHEET,
+      characterAnimatorConfig(CHARACTER_VISUAL_CONFIG, CLIENT_MOVEMENT_CONFIG.speedCellsPerSecond),
+    );
+  }
+
+  /**
+   * Фактическая скорость перемещения: реальная дельта позиции после prediction,
+   * reconcile и коллизий, делённая на dt. Входные клавиши сюда не попадают,
+   * поэтому при упирании в стену animator получает нулевую скорость и входит в idle.
+   */
+  private updateEntryVelocity(entry: PlayerSprite, position: WorldPoint, dtMs: number): void {
+    if (dtMs <= 0) return;
+    const dtSeconds = dtMs / 1000;
+    const instantX = (position.x - entry.last.x) / dtSeconds;
+    const instantY = (position.y - entry.last.y) / dtSeconds;
+    const alpha = 1 - Math.exp(-dtMs / PLAYER_VELOCITY_SMOOTHING_MS);
+    entry.velocity.x += (instantX - entry.velocity.x) * alpha;
+    entry.velocity.y += (instantY - entry.velocity.y) * alpha;
   }
 
   removePlayer(participantId: string): void {
@@ -606,7 +673,8 @@ export class PixiRenderer {
     entry.sprite.filters = null;
     entry.lightFilter = null;
     entry.charUniforms = null;
-    entry.shadow.destroy();
+    for (const shadow of entry.shadowSprites) shadow.destroy();
+    entry.contactShadow.destroy();
     entry.sprite.destroy();
     this.players.delete(participantId);
   }
@@ -616,7 +684,8 @@ export class PixiRenderer {
       entry.sprite.filters = null;
       entry.lightFilter = null;
       entry.charUniforms = null;
-      entry.shadow.destroy();
+      for (const shadow of entry.shadowSprites) shadow.destroy();
+      entry.contactShadow.destroy();
       entry.sprite.destroy();
     }
     this.players.clear();
@@ -635,15 +704,11 @@ export class PixiRenderer {
     this.lastRenderAt = now;
     this.elapsedSec += dt;
 
-    if (this.tracks !== null) {
+    if (this.sheet !== null) {
       for (const entry of this.players.values()) {
-        const track = this.currentTrack(entry);
-        if (track === null || track.length === 0) continue;
-        entry.t += dt;
-        const tex = this.frameAt(track, entry.t, this.fpsFor(entry), !entry.moving);
-        entry.sprite.texture = tex;
-        this.syncPlayerFootAnchor(entry, tex);
-        this.syncPlayerFrameUV(entry, tex);
+        const frame = entry.animator.update(dt * 1000, entry.velocity);
+        this.applyAnimationFrame(entry, frame);
+        this.updatePlayerShadows(entry);
       }
     }
 
@@ -672,7 +737,9 @@ export class PixiRenderer {
     this.roomUniforms = null;
     this.roomSprite = null;
     this.sceneLightUniforms = null;
-    this.tracks = null;
+    this.clips.clear();
+    this.sheet = null;
+    this.shadowModel = { rooms: [], lights: [] };
     this.charNormalSource = null;
     this.charAoSource = null;
     this.lastRenderAt = 0;
@@ -687,38 +754,54 @@ export class PixiRenderer {
     return depthKey(position) + depthTieBreak(position) * 1e-4;
   }
 
-  private fpsFor(entry: PlayerSprite): number {
-    return entry.moving ? HERO_SHEET.fps : IDLE_FPS;
-  }
-
   private hasCharacterLighting(): boolean {
     return this.charNormalSource !== null && this.charAoSource !== null;
   }
 
-  private frameAt(track: readonly Texture[], elapsedSec: number, fps: number, pingPong: boolean): Texture {
-    const n = track.length;
-    const first = track[0];
-    if (first === undefined) throw new Error('пустой спрайт-трек персонажа');
-    if (n <= 1) return first;
-    const step = Math.floor(Math.max(0, elapsedSec) * fps);
-    if (!pingPong) {
-      const frame = track[step % n];
-      if (frame === undefined) throw new Error('индекс кадра вне спрайт-трека');
-      return frame;
+  /** Применяет кадр анимации: текстура, якорь ног и uniform шейдера. */
+  private applyAnimationFrame(entry: PlayerSprite, frame: CharacterAnimationFrame): void {
+    const clip = this.clips.get(frame.clipKey);
+    if (clip === undefined) return;
+    const texture = clip.textures[frame.frameIndex];
+    if (texture === undefined) return;
+    entry.sprite.texture = texture;
+    entry.sprite.anchor.set(frame.anchor.x, frame.anchor.y);
+    this.syncPlayerFrameUV(entry, texture);
+    this.syncPlayerAnchorUniform(entry, frame.anchor.y);
+    // Тени силуэта используют ту же текстуру кадра и ту же точку ног.
+    for (const shadow of entry.shadowSprites) {
+      shadow.texture = texture;
+      shadow.anchor.set(frame.anchor.x, frame.anchor.y);
     }
-    const period = 2 * (n - 1);
-    const pos = step % period;
-    const index = pos < n ? pos : period - pos;
-    const frame = track[index];
-    if (frame === undefined) throw new Error('индекс кадра вне спрайт-трека');
-    return frame;
   }
 
-  private currentTrack(entry: PlayerSprite): Texture[] | null {
-    if (this.tracks === null) return null;
-    const track = this.tracks[Math.min(entry.dir, this.tracks.length - 1)];
-    if (track === undefined) return null;
-    return entry.moving ? track.walk : track.idle;
+  /** Тени силуэта от ламп комнаты игрока (без тяжёлых фильтров). */
+  private updatePlayerShadows(entry: PlayerSprite): void {
+    const casts = computeShadowCasts({
+      player: entry.last,
+      lights: this.shadowModel.lights,
+      rooms: this.shadowModel.rooms,
+      config: CHARACTER_VISUAL_CONFIG,
+    });
+    for (let index = 0; index < entry.shadowSprites.length; index += 1) {
+      const sprite = entry.shadowSprites[index];
+      const cast = casts[index];
+      if (sprite === undefined) continue;
+      if (cast === undefined) {
+        sprite.visible = false;
+        continue;
+      }
+      sprite.visible = true;
+      sprite.alpha = cast.alpha;
+      sprite.skew.x = cast.skewXRadians;
+      sprite.scale.set(1, cast.scaleY);
+      const screen = this.projection.worldToScreen({
+        x: entry.last.x + cast.offsetX,
+        y: entry.last.y + cast.offsetY,
+      });
+      sprite.position.set(...this.toPositionArgs(screen));
+      sprite.zIndex = entry.sprite.zIndex - 0.5 - index * 0.01;
+    }
   }
 
   /** Создаёт общий UniformGroup сценических источников света и контейнер маркеров. */
@@ -888,10 +971,12 @@ export class PixiRenderer {
   }
 
   /**
-   * Загрузка многострочного спрайт-листа персонажа (albedo) и синхронных normal + ao.
+   * Загрузка спрайт-листа персонажа: PNG-атлас + манифест `hero-sheet.json`
+   * (сетка кадров, 4 или 8 направлений, клипы idle/walk и якоря ног).
    */
   private async loadCharacter(): Promise<void> {
-    this.tracks = null;
+    this.clips.clear();
+    this.sheet = null;
     this.charNormalSource = null;
     this.charAoSource = null;
     const dbg = (value: unknown): void => {
@@ -899,86 +984,86 @@ export class PixiRenderer {
     };
 
     try {
-      // `dirs` приходит из сгенерированного листа как const-кортеж, поэтому тип `.length`
-      // сужается до литерала и сравнение с 0 даёт TS2367. Проверяем emptiness через
-      // runtime-массив, не меняя форму данных листа.
-      const dirNames: readonly string[] = HERO_SHEET.dirs;
-      if (dirNames.length === 0) {
-        throw new Error('HERO_SHEET.dirs пуст или отсутствует — пересоберите лист (pack_sheet.py)');
-      }
-      const texture = (await Assets.load(HERO_SHEET.image)) as Texture;
+      const response = await fetch(HERO_SHEET_MANIFEST_URL);
+      if (!response.ok) throw new Error(`hero-sheet.json: HTTP ${response.status}`);
+      const sheet = parseHeroSheetManifest(await response.json());
+      const texture = (await Assets.load(HERO_SHEET_IMAGE_URL)) as Texture;
       texture.source.scaleMode = 'nearest'; // pixel-art без размытия
       texture.source.update();
 
-      const { frameW, frameH, cols, dirs, walkFrames, idleFrames } = HERO_SHEET;
-      const rowsPerWalk = Math.max(1, Math.ceil(walkFrames / cols));
-      const rowsPerIdle = Math.max(1, Math.ceil(idleFrames / cols));
-      const rowsPerDir = rowsPerWalk + rowsPerIdle;
-
-      this.tracks = dirs.map((_, d) => {
-        const cut = (startRow: number, count: number, maxOpaqueY: readonly number[]): Texture[] =>
-          Array.from({ length: count }, (_, i) => {
-            const c = i % cols;
-            const r = startRow + Math.floor(i / cols);
-            const frame = new Texture({
+      const columns = sheet.columns ?? 1;
+      for (const [key, clip] of Object.entries(sheet.animations)) {
+        const textures: Texture[] = [];
+        for (let index = 0; index < clip.frames; index += 1) {
+          const column = index % columns;
+          const row = clip.row + Math.floor(index / columns);
+          textures.push(
+            new Texture({
               source: texture.source,
-              frame: new Rectangle(c * frameW, r * frameH, frameW, frameH),
-            });
-            const bottom = maxOpaqueY[i];
-            if (bottom !== undefined) this.playerFootAnchors.set(frame, (bottom + 1) / frameH);
-            return frame;
-          });
-        const baseRow = d * rowsPerDir;
-        const walk = cut(baseRow, walkFrames, HERO_SHEET.walkMaxOpaqueY);
-        let idle = cut(baseRow + rowsPerWalk, idleFrames, HERO_SHEET.idleMaxOpaqueY);
-        const firstWalk = walk[0];
-        if (idle.length === 0 && firstWalk !== undefined) idle = [firstWalk];
-        return { walk: walk.length > 0 ? walk : idle, idle };
-      });
+              frame: new Rectangle(
+                column * sheet.frameWidth,
+                row * sheet.frameHeight,
+                sheet.frameWidth,
+                sheet.frameHeight,
+              ),
+            }),
+          );
+        }
+        this.clips.set(key, {
+          key,
+          textures,
+          anchors: clip.frameAnchors,
+          fps: clip.fps,
+          loop: clip.loop,
+        });
+      }
+      this.sheet = sheet;
 
       if (USE_DYNAMIC_LIGHT) {
-        await this.tryLoadCharacterLightSheets();
+        await this.tryLoadCharacterLightSheets(sheet);
       }
 
       for (const entry of this.players.values()) {
+        entry.animator = this.createAnimator();
         this.ensurePlayerLightFilter(entry);
         entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
       }
 
       console.warn(
         '[char] sheet ok:',
-        HERO_SHEET.image,
+        HERO_SHEET_IMAGE_URL,
         texture.width,
         'x',
         texture.height,
-        'idleFrames:',
-        idleFrames,
+        'clips:',
+        this.clips.size,
         'lit:',
         this.hasCharacterLighting(),
       );
       dbg({
         ok: true,
-        dirs: dirs.length,
-        frameW,
-        frameH,
-        idleFrames,
+        clips: this.clips.size,
+        frameWidth: sheet.frameWidth,
+        frameHeight: sheet.frameHeight,
         charLight: this.hasCharacterLighting(),
         roomLight: this.roomLightFilter !== null,
       });
     } catch (error) {
       console.warn('[char] fallback to rectangle:', error);
       dbg({ ok: false, error: String(error) });
-      this.tracks = null;
+      this.sheet = null;
+      this.clips.clear();
     }
   }
 
-  private async tryLoadCharacterLightSheets(): Promise<void> {
-    const sheetMeta = HERO_SHEET as typeof HERO_SHEET & {
-      readonly normalImage?: string;
-      readonly aoImage?: string;
-    };
-    const normalUrl = sheetMeta.normalImage ?? DEFAULT_HERO_NORMAL_IMAGE;
-    const aoUrl = sheetMeta.aoImage ?? DEFAULT_HERO_AO_IMAGE;
+  /**
+   * Атласы normal + AO для персонажа. Они должны совпадать по сетке с текущим
+   * спрайт-листом: иначе UV-карты попадали бы в чужие кадры, и динамический свет
+   * персонажа отключается с явным предупреждением.
+   */
+  private async tryLoadCharacterLightSheets(sheet: HeroSheetManifest): Promise<void> {
+    const normalUrl = DEFAULT_HERO_NORMAL_IMAGE;
+    const aoUrl = DEFAULT_HERO_AO_IMAGE;
 
     try {
       const [normalTex, aoTex] = (await Promise.all([Assets.load(normalUrl), Assets.load(aoUrl)])) as [
@@ -990,6 +1075,30 @@ export class PixiRenderer {
         tex.source.scaleMode = 'nearest';
         tex.source.update();
       }
+
+      // Атласы normal/AO должны совпадать по сетке со спрайт-листом, иначе
+      // UV-карты попадали бы в чужие кадры и свет «плыл» бы по спрайту.
+      const expectedWidth = sheet.columns === undefined ? null : sheet.columns * sheet.frameWidth;
+      const expectedHeight = sheet.rows === undefined ? null : sheet.rows * sheet.frameHeight;
+      const matchesGrid =
+        expectedWidth !== null &&
+        expectedHeight !== null &&
+        normalTex.width === expectedWidth &&
+        normalTex.height === expectedHeight &&
+        aoTex.width === expectedWidth &&
+        aoTex.height === expectedHeight;
+      if (!matchesGrid) {
+        this.charNormalSource = null;
+        this.charAoSource = null;
+        console.warn(
+          '[char-light] атласы normal/ao не соответствуют сетке спрайт-листа — персонаж без динамического света:',
+          `${normalTex.width}x${normalTex.height}`,
+          'ожидалось',
+          `${String(expectedWidth)}x${String(expectedHeight)}`,
+        );
+        return;
+      }
+
       this.charNormalSource = normalTex.source;
       this.charAoSource = aoTex.source;
       console.warn('[char-light] атласы Normal + AO загружены:', normalUrl, aoUrl);
@@ -1017,7 +1126,7 @@ export class PixiRenderer {
         sceneLights: this.sceneLightUniforms,
         charUniforms: {
           uFrameUV: { value: new Float32Array([0, 0, 1, 1]), type: 'vec4<f32>' },
-          uAnchorY: { value: HERO_SHEET.anchor.y, type: 'f32' },
+          uAnchorY: { value: this.sheet?.originAnchor.y ?? 0.5, type: 'f32' },
           uLightGain: { value: 1.35, type: 'f32' },
           uAoStrength: { value: 1.5, type: 'f32' },
           uSpecStrength: { value: 0.24, type: 'f32' },
@@ -1031,10 +1140,8 @@ export class PixiRenderer {
     entry.charUniforms = filter.resources.charUniforms as UniformGroup;
   }
 
-  /** Привязывает нижний непрозрачный пиксель кадра к мировой точке ног. */
-  private syncPlayerFootAnchor(entry: PlayerSprite, tex: Texture): void {
-    const anchorY = this.playerFootAnchors.get(tex) ?? HERO_SHEET.anchor.y;
-    entry.sprite.anchor.set(HERO_SHEET.anchor.x, anchorY);
+  /** Точка контакта ног текущего кадра в uniform шейдера. */
+  private syncPlayerAnchorUniform(entry: PlayerSprite, anchorY: number): void {
     const uniforms = entry.charUniforms;
     if (uniforms === null || uniforms.uniforms.uAnchorY === anchorY) return;
     uniforms.uniforms.uAnchorY = anchorY;

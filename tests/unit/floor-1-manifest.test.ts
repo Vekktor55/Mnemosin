@@ -21,13 +21,13 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
     expect(manifest.manifestVersion).toBe(1);
     expect(manifest.floorId).toBe('floor-1-reception');
     expect(manifest.floorIndex).toBe(1);
-    expect(manifest.grid).toEqual({ cellsX: 21, cellsY: 20, tileWidth: 64, tileDepth: 40 });
+    expect(manifest.grid).toEqual({ cellsX: 32, cellsY: 30, tileWidth: 64, tileDepth: 40 });
   });
 
-  it('содержит геометрию этажа: 420 клеток, 79 рёбер, 19 дверей', () => {
+  it('содержит геометрию этажа: 960 клеток, 127 рёбер, 19 дверей', () => {
     const manifest = parseFloorManifest(manifestText);
-    expect(manifest.cells).toHaveLength(420);
-    expect(manifest.edges).toHaveLength(79);
+    expect(manifest.cells).toHaveLength(960);
+    expect(manifest.edges).toHaveLength(127);
     expect(manifest.portals).toHaveLength(19);
     expect(
       manifest.portals.every(
@@ -42,12 +42,12 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
     const manifest = parseFloorManifest(manifestText);
     expect(manifest.zones).toHaveLength(4);
     expect(manifest.spawnPoints).toHaveLength(6);
-    // Все спавны в Холле: клетки 12..14 × 2..3.
+    // Все спавны в Холле: клетки 19..21 × 3..4.
     for (const spawn of manifest.spawnPoints) {
-      expect(spawn.cell.gx).toBeGreaterThanOrEqual(12);
-      expect(spawn.cell.gx).toBeLessThanOrEqual(14);
-      expect(spawn.cell.gy).toBeGreaterThanOrEqual(2);
-      expect(spawn.cell.gy).toBeLessThanOrEqual(3);
+      expect(spawn.cell.gx).toBeGreaterThanOrEqual(19);
+      expect(spawn.cell.gx).toBeLessThanOrEqual(21);
+      expect(spawn.cell.gy).toBeGreaterThanOrEqual(3);
+      expect(spawn.cell.gy).toBeLessThanOrEqual(4);
     }
     expect(manifest.anchors).toHaveLength(8);
     const kinds = manifest.anchors.map((anchor) => anchor.kind);
@@ -72,7 +72,7 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
     const manifest = parseFloorManifest(manifestText);
     const server = toServerFloorDefinition(manifest);
     expect('visuals' in server).toBe(false);
-    expect(server.cells).toHaveLength(420);
+    expect(server.cells).toHaveLength(960);
   });
 });
 
@@ -81,8 +81,8 @@ describe('адаптер FloorManifest → SpatialWorldPack', () => {
     const manifest = parseFloorManifest(manifestText);
     const pack = floorManifestToSpatialWorldPack(manifest);
     const parsed = SpatialWorldPackSchema.parse(pack);
-    expect(parsed.cells).toHaveLength(420);
-    expect(parsed.edges).toHaveLength(79);
+    expect(parsed.cells).toHaveLength(960);
+    expect(parsed.edges).toHaveLength(127);
     expect(parsed.portals).toHaveLength(19);
   });
 

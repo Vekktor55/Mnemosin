@@ -39,13 +39,17 @@ export type {
   GridCell,
 } from './game-world/projection/GridProjection.js';
 export { normalizeDirection, directionFromKeys, KeyboardInputController } from './game-world/movement/input.js';
-export { ClientPrediction } from './game-world/movement/prediction.js';
+export { ClientPrediction, predictionConfigFrom } from './game-world/movement/prediction.js';
 export type {
   ClientPredictionConfig,
   UnackedInput,
   PredictionReconcile,
   PredictionSnapshot,
 } from './game-world/movement/prediction.js';
+export { CLIENT_MOVEMENT_CONFIG } from './game-world/movement/movement-config.js';
+export type { ClientMovementConfig } from './game-world/movement/movement-config.js';
+export { stepDriveVelocity, dampVelocityAtNormal } from './game-world/movement/inertia.js';
+export type { DriveVelocityConfig } from './game-world/movement/inertia.js';
 export { InterpolationBuffer } from './game-world/movement/interpolation.js';
 export type { RemoteSnapshot, InterpolationConfig } from './game-world/movement/interpolation.js';
 export { parseNetworkProfile, oneWayDelayMs, shouldDrop } from './game-world/net/profile.js';
@@ -67,6 +71,39 @@ export {
   parseOcclusionWalls,
 } from './game-world/room/floor-visuals.js';
 export type { FloorProjectionCalibration, FloorVisualsPayload } from './game-world/room/floor-visuals.js';
+
+// --- Персонаж: 4/8-направленный спрайт-лист, анимация и динамические тени
+export { CHARACTER_VISUAL_CONFIG } from './game-world/character/character-config.js';
+export type { CharacterVisualConfig } from './game-world/character/character-config.js';
+export {
+  CHARACTER_DIRECTIONS_4,
+  CHARACTER_DIRECTIONS_8,
+  CharacterAnimator,
+  characterAnimatorConfig,
+} from './game-world/character/character-animator.js';
+export type {
+  CharacterAnimationFrame,
+  CharacterAnimatorConfig,
+  CharacterClipDefinition,
+  CharacterDirection,
+  CharacterFrameAnchor,
+  CharacterSheetDefinition,
+  CharacterState,
+} from './game-world/character/character-animator.js';
+export {
+  HERO_SHEET_IMAGE_URL,
+  HERO_SHEET_MANIFEST_URL,
+  parseHeroSheetManifest,
+} from './game-world/character/hero-sheet.js';
+export type { HeroSheetManifest } from './game-world/character/hero-sheet.js';
+export { buildFloorShadowModel, computeShadowCasts } from './game-world/character/character-shadow.js';
+export type {
+  FloorShadowModel,
+  ShadowCast,
+  ShadowCastInput,
+  ShadowLight,
+  ShadowRoom,
+} from './game-world/character/character-shadow.js';
 
 // --- Клиентская коллизия (чистый модуль, node-тестируемый)
 export {
