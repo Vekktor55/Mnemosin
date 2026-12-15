@@ -38,6 +38,13 @@ import {
   type HeroSheetManifest,
 } from '../character/hero-sheet.js';
 import { computeShadowCasts, type FloorShadowModel } from '../character/character-shadow.js';
+import {
+  computeCharacterLightResponse,
+  effectiveLightIntensity,
+  isLightVisibleInViewport,
+  screenRectToLocal,
+  tintWithLight,
+} from '../lighting/scene-lighting.js';
 import { CLIENT_MOVEMENT_CONFIG } from '../movement/movement-config.js';
 import type { FloorOcclusionWall, SceneObject } from '@mnemosin/contracts';
 
@@ -47,17 +54,27 @@ const DOOR_LOCKED_COLOR = 0x7a3f9b;
 const PLAYER_OWN_COLOR = 0x7fd07f;
 const PLAYER_REMOTE_COLOR = 0xd07f7f;
 const PLAYER_REMOTE_TINT = 0xff9d9d;
+/** Базовый tint спрайт-листа: «свой» персонаж не перекрашивается. */
+const PLAYER_OWN_TINT = 0xffffff;
 const PLAYER_SIZE = 0.5; // доля tileWidth (fallback-прямоугольник)
 const PLAYER_BODY_HEIGHT_FRACTION = 0.8; // доля tileDepth (fallback-прямоугольник)
 /** Сглаживание скорости персонажа для анимации (мс): гасит «ступеньки» шага симуляции. */
 const PLAYER_VELOCITY_SMOOTHING_MS = 50;
 /** Максимальный интервал между обновлениями игрока (мс) — защита от скачка после паузы. */
 const MAX_PLAYER_UPDATE_DT_MS = 250;
+/** Высота потолочного источника света над полом (в мировых тайлах). */
+const CEILING_LIGHT_HEIGHT_TILES = 1.85;
+/** Высота настенного (аварийного) источника света над полом (в мировых тайлах). */
+const WALL_LIGHT_HEIGHT_TILES = 1.35;
 
 // Динамическое освещение сцены (комната + персонажи)
 const USE_DYNAMIC_LIGHT = true;
-const SHOW_LIGHT_MARKERS = true; // отладочные маркеры ламп в сцене (клавиша M)
-const MAX_LIGHTS = 8;
+/** Отладочные маркеры ламп по умолчанию скрыты (клавиша M включает их). */
+const SHOW_LIGHT_MARKERS = false;
+/** Предел одновременных источников света в шейдере (1-й этаж: 18 ламп). */
+const MAX_LIGHTS = 24;
+/** Высота стен 1-го этажа, м (карта данных: G = Height Z / 2.40). */
+const FLOOR_1_WALL_HEIGHT_TILES = 2.4;
 
 const DEFAULT_HERO_NORMAL_IMAGE = '/characters/hero-normal-sheet.png';
 const DEFAULT_HERO_AO_IMAGE = '/characters/hero-ao-sheet.png';
@@ -94,11 +111,13 @@ export interface SceneLight {
   readonly radius: number;
   readonly enabled: boolean;
   /** Опциональное мерцание (для аварийных / неисправных ламп). */
-  readonly flicker?: {
-    readonly speed: number;
-    readonly amount: number; // 0..1 — глубина просадки яркости
-    readonly seed?: number;
-  };
+  readonly flicker?:
+    | {
+        readonly speed: number;
+        readonly amount: number; // 0..1 — глубина просадки яркости
+        readonly seed?: number | undefined;
+      }
+    | undefined;
 }
 
 /** Стартовый набор ламп для тестовой комнаты вокруг OBLIQUE_ROOM.anchor. */
@@ -360,7 +379,8 @@ const ROOM_LIGHT_FRAG = `
     vec2 mapUV = vec2(mix(localUV.x, 1.0 - localUV.x, uMirrorX), localUV.y);
 
     vec3 rawN = texture(uNormalMap, mapUV).rgb * 2.0 - 1.0;
-    float nx = mix(-rawN.x, rawN.x, uMirrorX);
+    // Знак X зависит от зеркальности спрайта: uMirrorX = 0 — карта не зеркалится.
+    float nx = mix(rawN.x, -rawN.x, uMirrorX);
     vec3 nVec = vec3(nx, rawN.y, rawN.z);
     vec3 N = length(nVec) > 0.0001 ? normalize(nVec) : vec3(0.0, 0.0, 1.0);
 
@@ -372,6 +392,8 @@ const ROOM_LIGHT_FRAG = `
     vec3 V = normalize(vec3(0.0, 0.78, 0.62));
 
     vec3 direct = vec3(0.0);
+    // Обратный масштаб считается один раз, а не на каждую лампу.
+    vec3 invProjScale = 1.0 / uProjScale;
     for (int i = 0; i < MAX_LIGHTS; i++) {
       if (float(i) >= uLightCount) break;
 
@@ -380,21 +402,34 @@ const ROOM_LIGHT_FRAG = `
       if (colInt.a <= 0.0001 || posRad.w <= 0.0001) continue;
 
       vec3 toLightWorld = vec3(
-        (posRad.x - vScreenPos.x) / uProjScale.x,
-        (posRad.y - pixelFloorY) / uProjScale.y,
-        (posRad.z - pixelZ) / uProjScale.z
+        (posRad.x - vScreenPos.x) * invProjScale.x,
+        (posRad.y - pixelFloorY) * invProjScale.y,
+        (posRad.z - pixelZ) * invProjScale.z
       );
 
-      float dist = length(toLightWorld);
-      if (dist >= posRad.w) continue;
+      // Ранний выход по квадрату расстояния: без sqrt и деления.
+      float distSq = dot(toLightWorld, toLightWorld);
+      float radSq = posRad.w * posRad.w;
+      if (distSq >= radSq) continue;
 
+      float dist = sqrt(distSq);
       vec3 L = dist > 0.0001 ? (toLightWorld / dist) : vec3(0.0, 0.0, 1.0);
       float atten = 1.0 - dist / posRad.w;
       atten = atten * atten;
 
       float diff = max(dot(N, L), 0.0);
-      vec3 H = normalize(L + V);
-      float spec = pow(max(dot(N, H), 0.0), 16.0) * uSpecStrength * smoothstep(0.0, 0.15, diff);
+      float spec = 0.0;
+      // Блик считается только там, где есть диффузный свет.
+      if (diff > 0.0001) {
+        vec3 H = normalize(L + V);
+        float ndh = max(dot(N, H), 0.0);
+        // ndh^16 четырьмя умножениями вместо pow().
+        float s2 = ndh * ndh;
+        float s4 = s2 * s2;
+        float s8 = s4 * s4;
+        float s16 = s8 * s8;
+        spec = s16 * uSpecStrength * smoothstep(0.0, 0.15, diff);
+      }
 
       direct += colInt.rgb * (colInt.a * uLightGain * atten)
         * (albedo * diff + vec3(spec) * (0.25 + 0.75 * aoFactor));
@@ -409,8 +444,6 @@ const ROOM_LIGHT_FRAG = `
 
 interface PlayerSprite {
   readonly sprite: Sprite;
-  /** Контактный AO-овал прямо под подошвами. */
-  readonly contactShadow: Graphics;
   /** До двух теневых силуэтов от ламп комнаты. */
   readonly shadowSprites: readonly Sprite[];
   /** Пересоздаётся после загрузки спрайт-листа. */
@@ -477,6 +510,21 @@ export class PixiRenderer {
   private roomSprite: Sprite | null = null;
   private roomLightFilter: Filter | null = null;
   private roomUniforms: UniformGroup | null = null;
+  /** Область фильтра: видимая часть экрана в локальных координатах спрайта. */
+  private readonly backgroundFilterArea = new Rectangle(0, 0, 1, 1);
+  private readonly roomFilterArea = new Rectangle(0, 0, 1, 1);
+  /** Область фильтра по всей текстуре (режим «без ограничения», клавиша F). */
+  private readonly fullFilterArea = new Rectangle(0, 0, 1, 1);
+  /**
+   * Ограничение области фильтра видимой частью экрана.
+   *
+   * Переключается клавишей F: замеры показали, что выигрыш зависит от GPU
+   * (в software-рендере ограничение области упирается в апскейл FBO), поэтому
+   * режим можно сравнить на своей машине без пересборки.
+   */
+  private filterAreaEnabled = true;
+  /** Счётчик кадров для периодического обновления диагностики. */
+  private debugFrameCounter = 0;
 
   constructor(projection: GridProjection) {
     this.projection = projection;
@@ -592,7 +640,7 @@ export class PixiRenderer {
     } else {
       this.ensurePlayerLightFilter(entry);
       entry.sprite.scale.set(1, 1); // сброс масштаба fallback-прямоугольника
-      entry.sprite.tint = own ? 0xffffff : PLAYER_REMOTE_TINT;
+      entry.sprite.tint = own ? PLAYER_OWN_TINT : PLAYER_REMOTE_TINT;
       entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
     }
 
@@ -600,23 +648,10 @@ export class PixiRenderer {
     entry.sprite.position.set(...this.toPositionArgs(screen));
     // zIndex = worldY * 100 для корректной Y-сортировки с южными стенами
     entry.sprite.zIndex = Math.round(position.y * 100);
-    // Контактный AO-овал стоит ровно под подошвами персонажа.
-    entry.contactShadow.position.set(...this.toPositionArgs(screen));
-    entry.contactShadow.zIndex = entry.sprite.zIndex - 1;
   }
 
-  /** Создаёт спрайт персонажа, контактный AO-овал и тени силуэта. */
+  /** Создаёт спрайт персонажа и тени силуэта. */
   private createPlayerEntry(position: WorldPoint, own: boolean): PlayerSprite {
-    const { tileWidth, tileDepth } = this.projection.config;
-    // Contact AO (ellipse under feet) — слабый, чтобы ноги не «висели» под лампой.
-    const contactShadow = new Graphics();
-    contactShadow.roundPixels = true;
-    const shadowWidth = CHARACTER_VISUAL_CONFIG.contactShadowWidthTiles * tileWidth;
-    const shadowHeight = CHARACTER_VISUAL_CONFIG.contactShadowDepthTiles * tileDepth;
-    contactShadow.ellipse(0, 0, shadowWidth / 2, shadowHeight / 2);
-    contactShadow.fill({ color: 0x000000, alpha: CHARACTER_VISUAL_CONFIG.contactShadowAlpha });
-    this.world?.addChild(contactShadow);
-
     const sprite = new Sprite();
     sprite.roundPixels = true;
     this.world?.addChild(sprite);
@@ -633,7 +668,6 @@ export class PixiRenderer {
 
     return {
       sprite,
-      contactShadow,
       shadowSprites,
       animator: this.createAnimator(),
       velocity: { x: 0, y: 0 },
@@ -674,7 +708,6 @@ export class PixiRenderer {
     entry.lightFilter = null;
     entry.charUniforms = null;
     for (const shadow of entry.shadowSprites) shadow.destroy();
-    entry.contactShadow.destroy();
     entry.sprite.destroy();
     this.players.delete(participantId);
   }
@@ -685,7 +718,6 @@ export class PixiRenderer {
       entry.lightFilter = null;
       entry.charUniforms = null;
       for (const shadow of entry.shadowSprites) shadow.destroy();
-      entry.contactShadow.destroy();
       entry.sprite.destroy();
     }
     this.players.clear();
@@ -709,11 +741,15 @@ export class PixiRenderer {
         const frame = entry.animator.update(dt * 1000, entry.velocity);
         this.applyAnimationFrame(entry, frame);
         this.updatePlayerShadows(entry);
+        this.updatePlayerLight(entry);
       }
     }
 
     this.updateSceneLightsUniforms();
+    this.updateFilterAreas();
     this.updateRoomLightBounds();
+    this.debugFrameCounter += 1;
+    if (this.debugFrameCounter % 30 === 0) this.updateDebugInfo();
     // Прозрачность южных стен: шаг по реальному dt кадра (не по частоте WS).
     this.updateOcclusion(dt * 1000);
     this.app.renderer.render(this.app.stage);
@@ -804,6 +840,25 @@ export class PixiRenderer {
     }
   }
 
+  /**
+   * Отклик персонажа на освещение комнаты: множитель цвета (tint).
+   *
+   * Покадровый свет по normal/AO недоступен (атласы устарели — старая сетка
+   * кадров), поэтому отклик считается по лампам комнаты: сумма вклада + ambient.
+   * Свет соседней комнаты не учитывается — комнаты изолированы зонами.
+   */
+  private updatePlayerLight(entry: PlayerSprite): void {
+    const response = computeCharacterLightResponse({
+      player: entry.last,
+      lights: this.shadowModel.lights,
+      rooms: this.shadowModel.rooms,
+      ambient: this.ambientColor,
+      config: CHARACTER_VISUAL_CONFIG,
+      timeSec: this.elapsedSec,
+    });
+    entry.sprite.tint = tintWithLight(entry.own ? PLAYER_OWN_TINT : PLAYER_REMOTE_TINT, response.color);
+  }
+
   /** Создаёт общий UniformGroup сценических источников света и контейнер маркеров. */
   private initSceneLighting(): void {
     const { tileWidth, tileDepth, elevationStep } = this.projection.config;
@@ -874,9 +929,28 @@ export class PixiRenderer {
       if (intensity <= 0.0001 || light.radius <= 0.0001) continue;
 
       const floorScreen = this.projection.worldToScreen({ x: light.x, y: light.y });
+      const screenX = this.world.position.x + floorScreen.x * sx;
+      const screenY = this.world.position.y + floorScreen.y * sy;
+
+      // Отсечение невидимых ламп на CPU: в шейдер уходят только те, чьё пятно
+      // попадает в кадр. На типичном кадре 1-го этажа это 4–6 ламп вместо 18.
+      const viewport = this.app?.screen ?? null;
+      if (
+        viewport !== null &&
+        !isLightVisibleInViewport({
+          light: { radius: light.radius, z: light.z },
+          screenX,
+          screenY,
+          viewport,
+          projection: { tileWidth, tileDepth, elevationStep, scaleX: sx, scaleY: sy },
+        })
+      ) {
+        continue;
+      }
+
       const o = count * 4;
-      posRad[o] = this.world.position.x + floorScreen.x * sx;
-      posRad[o + 1] = this.world.position.y + floorScreen.y * sy;
+      posRad[o] = screenX;
+      posRad[o + 1] = screenY;
       posRad[o + 2] = light.z * elevationStep * sy;
       posRad[o + 3] = light.radius;
 
@@ -894,15 +968,8 @@ export class PixiRenderer {
   private computeLightIntensity(light: SceneLight, timeSec: number): number {
     if (!light.enabled) return 0;
     if (this.blackoutMode && light.id === 'ceiling-main') return 0;
-
-    let intensity = light.intensity;
-    if (light.flicker !== undefined && light.flicker.amount > 0) {
-      const seed = light.flicker.seed ?? 0;
-      const t = timeSec * light.flicker.speed + seed;
-      const wave = 0.5 + 0.3 * Math.sin(t * 2.1) + 0.2 * Math.sin(t * 7.3 + 1.7) * Math.cos(t * 13.1);
-      intensity *= 1 - light.flicker.amount * (1 - wave);
-    }
-    return Math.max(0, intensity);
+    // Мерцание считается общей формулой — как для пола, так и для персонажа.
+    return effectiveLightIntensity(light, timeSec);
   }
 
   /** Рисует отладочные маркеры ламп в мировых координатах (с проекцией высоты на пол). */
@@ -952,10 +1019,36 @@ export class PixiRenderer {
         this.blackoutMode = !this.blackoutMode;
         console.warn('[scene-light] аварийный режим (blackout):', this.blackoutMode);
       }
+      if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
+        this.filterAreaEnabled = !this.filterAreaEnabled;
+        this.updateFilterAreas();
+        console.warn('[floor-light] область фильтра:', this.filterAreaEnabled ? 'по кадру' : 'по всей текстуре');
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     this.onKeyDown = onKeyDown;
-    console.warn('[scene-light] клавиши: L = вкл/выкл свет | M = маркеры ламп | B = аварийный режим');
+    console.warn(
+      '[scene-light] клавиши: L = вкл/выкл свет | M = маркеры ламп | B = аварийный режим | F = область фильтра',
+    );
+  }
+
+  /**
+   * Диагностика рендера в `window.__charDebug`: сколько ламп реально ушло в
+   * шейдер (после CPU-отсечения), размер экрана и режим области фильтра.
+   */
+  private updateDebugInfo(): void {
+    const target = window as unknown as Record<string, unknown>;
+    const previous = (target.__charDebug ?? {}) as Record<string, unknown>;
+    const screen = this.app?.screen ?? null;
+    target.__charDebug = {
+      ...previous,
+      lightsInShader: Number(this.sceneLightUniforms?.uniforms.uLightCount ?? 0),
+      lightsTotal: this.lights.length,
+      screenWidth: screen?.width ?? 0,
+      screenHeight: screen?.height ?? 0,
+      devicePixelRatio: window.devicePixelRatio,
+      filterAreaEnabled: this.filterAreaEnabled,
+    };
   }
 
   private applyLightFiltersVisibility(): void {
@@ -965,8 +1058,10 @@ export class PixiRenderer {
     for (const entry of this.players.values()) {
       entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
     }
-    if (this.roomSprite !== null) {
-      this.roomSprite.filters = this.lightEnabled && this.roomLightFilter !== null ? [this.roomLightFilter] : null;
+    // Активный спрайт пола: фон этажа (1-й этаж) или запечённая комната P03.
+    const floorSprite = this.backgroundSprite ?? this.roomSprite;
+    if (floorSprite !== null) {
+      floorSprite.filters = this.lightEnabled && this.roomLightFilter !== null ? [this.roomLightFilter] : null;
     }
   }
 
@@ -1171,6 +1266,91 @@ export class PixiRenderer {
     uniforms.update();
   }
 
+  /**
+   * Подключает динамический свет к фону этажа (1-й этаж).
+   *
+   * Нужны парные карты рядом с albedo: normal (нормали) и data (R = AO,
+   * G = Height Z / 2.40). Если их нет или они не совпадают по размеру с
+   * albedo — фон остаётся запечённым, без падения сцены.
+   */
+  private async tryAttachFloorLightMaps(
+    sprite: Sprite,
+    normalUrl: string | null,
+    dataUrl: string | null,
+  ): Promise<void> {
+    if (this.sceneLightUniforms === null) return;
+    if (normalUrl === null || dataUrl === null) {
+      console.warn('[floor-light] парные карты normal/data не заданы — оставлен запечённый фон');
+      return;
+    }
+    try {
+      const [normalTex, dataTex] = (await Promise.all([Assets.load(normalUrl), Assets.load(dataUrl)])) as [
+        Texture,
+        Texture,
+      ];
+      for (const tex of [normalTex, dataTex]) {
+        tex.source.scaleMode = 'nearest';
+        tex.source.update();
+      }
+
+      const albedo = sprite.texture;
+      const matchesAlbedo =
+        normalTex.width === albedo.width &&
+        normalTex.height === albedo.height &&
+        dataTex.width === albedo.width &&
+        dataTex.height === albedo.height;
+      if (!matchesAlbedo) {
+        console.warn(
+          '[floor-light] размеры карт не совпадают с albedo — фильтр отключён:',
+          `normal ${normalTex.width}x${normalTex.height}`,
+          `data ${dataTex.width}x${dataTex.height}`,
+          `albedo ${albedo.width}x${albedo.height}`,
+        );
+        return;
+      }
+
+      this.roomLightFilter?.destroy();
+      this.roomLightFilter = Filter.from({
+        gl: {
+          vertex: ROOM_LIGHT_VERT,
+          fragment: ROOM_LIGHT_FRAG,
+        },
+        resources: {
+          uNormalMap: normalTex.source,
+          uDataMap: dataTex.source,
+          sceneLights: this.sceneLightUniforms,
+          roomUniforms: {
+            uRoomBounds: {
+              value: new Float32Array([0, 0, albedo.width, albedo.height]),
+              type: 'vec4<f32>',
+            },
+            uMaxHeightPx: {
+              value: FLOOR_1_WALL_HEIGHT_TILES * this.projection.config.elevationStep,
+              type: 'f32',
+            },
+            // Фон этажа не зеркалится (anchor 0,0, scale.x = 1).
+            uMirrorX: { value: 0.0, type: 'f32' },
+            uLightGain: { value: 1.0, type: 'f32' },
+            uAoStrength: { value: 1.4, type: 'f32' },
+            uSpecStrength: { value: 0.15, type: 'f32' },
+          },
+        },
+        padding: 0,
+        clipToViewport: true,
+        // Pixel-art: рендер FBO в 1× (на HiDPI DPR=2 это 4× меньше пикселей).
+        resolution: 1,
+      });
+      this.roomUniforms = this.roomLightFilter.resources.roomUniforms as UniformGroup;
+      sprite.filters = this.lightEnabled ? [this.roomLightFilter] : null;
+      console.warn('[floor-light] динамическое освещение этажа активно:', normalUrl, dataUrl);
+    } catch (error) {
+      console.warn('[floor-light] карты не найдены, оставлен запечённый фон:', error);
+      this.roomLightFilter?.destroy();
+      this.roomLightFilter = null;
+      this.roomUniforms = null;
+    }
+  }
+
   /** Подключает Albedo + Normal + Data(AO, Height Z) к спрайту комнаты. */
   private async tryAttachRoomLighting(room: Sprite): Promise<void> {
     if (this.sceneLightUniforms === null) return;
@@ -1212,6 +1392,8 @@ export class PixiRenderer {
         },
         padding: 0,
         clipToViewport: true,
+        // Pixel-art: рендер FBO в 1× (на HiDPI DPR=2 это 4× меньше пикселей).
+        resolution: 1,
       });
       this.roomUniforms = this.roomLightFilter.resources.roomUniforms as UniformGroup;
       room.filters = this.lightEnabled ? [this.roomLightFilter] : null;
@@ -1224,27 +1406,104 @@ export class PixiRenderer {
     }
   }
 
+  /**
+   * Ограничивает область фильтра видимой частью экрана.
+   *
+   * Без `filterArea` PixiJS прогоняет `ROOM_LIGHT_FRAG` по всей текстуре этажа
+   * (2240×1512), а не по кадру: на HiDPI с DPR=2 это ~13.5 млн пикселей на кадр
+   * вместо ~2 млн. `filterArea` задаётся в локальных координатах спрайта, поэтому
+   * видимая область переводится в них через мировой трансформ контейнера.
+   */
+  private updateFilterAreas(): void {
+    const app = this.app;
+    const world = this.world;
+    if (app === null || world === null) return;
+    const screen = app.screen;
+
+    const background = this.backgroundSprite;
+    if (background !== null) {
+      if (!this.filterAreaEnabled) {
+        this.fullFilterArea.x = 0;
+        this.fullFilterArea.y = 0;
+        this.fullFilterArea.width = background.texture.width;
+        this.fullFilterArea.height = background.texture.height;
+        background.filterArea = this.fullFilterArea;
+      } else {
+        const area = screenRectToLocal({
+          screen,
+          origin: { x: world.position.x, y: world.position.y },
+          scale: { x: world.scale.x, y: world.scale.y },
+        });
+        this.backgroundFilterArea.x = area.x;
+        this.backgroundFilterArea.y = area.y;
+        this.backgroundFilterArea.width = area.width;
+        this.backgroundFilterArea.height = area.height;
+        background.filterArea = this.backgroundFilterArea;
+      }
+    }
+
+    const room = this.roomSprite;
+    if (room !== null) {
+      if (!this.filterAreaEnabled) {
+        this.fullFilterArea.x = 0;
+        this.fullFilterArea.y = 0;
+        this.fullFilterArea.width = room.texture.width;
+        this.fullFilterArea.height = room.texture.height;
+        room.filterArea = this.fullFilterArea;
+      } else {
+        // Запечённая комната P03: своя позиция и зеркальный scale.x = -1.
+        const area = screenRectToLocal({
+          screen,
+          origin: {
+            x: world.position.x + room.position.x * world.scale.x,
+            y: world.position.y + room.position.y * world.scale.y,
+          },
+          scale: { x: world.scale.x * room.scale.x, y: world.scale.y * room.scale.y },
+        });
+        this.roomFilterArea.x = area.x;
+        this.roomFilterArea.y = area.y;
+        this.roomFilterArea.width = area.width;
+        this.roomFilterArea.height = area.height;
+        room.filterArea = this.roomFilterArea;
+      }
+    }
+  }
+
   /** Обновляет экранные границы и масштаб высоты комнаты в шейдере при движении камеры. */
   private updateRoomLightBounds(): void {
-    if (this.world === null || this.roomSprite === null || this.roomUniforms === null) return;
-    const sx = this.world.scale.x;
-    const sy = this.world.scale.y;
-    const w = this.roomSprite.texture.width * Math.abs(this.roomSprite.scale.x) * sx;
-    const h = this.roomSprite.texture.height * Math.abs(this.roomSprite.scale.y) * sy;
+    const world = this.world;
+    const background = this.backgroundSprite;
+    const room = this.roomSprite;
+    const floorSprite = background ?? room;
+    if (world === null || floorSprite === null || this.roomUniforms === null) return;
+    const sx = world.scale.x;
+    const sy = world.scale.y;
+    const w = floorSprite.texture.width * Math.abs(floorSprite.scale.x) * sx;
+    const h = floorSprite.texture.height * Math.abs(floorSprite.scale.y) * sy;
     if (w <= 0 || h <= 0) return;
 
     const bounds = this.roomUniforms.uniforms.uRoomBounds as Float32Array;
-    bounds[0] = this.world.position.x + this.roomSprite.position.x * sx - w * 0.5;
-    bounds[1] = this.world.position.y + this.roomSprite.position.y * sy - h * 0.5;
-    bounds[2] = w;
-    bounds[3] = h;
-    this.roomUniforms.uniforms.uMaxHeightPx = ROOM_MAX_HEIGHT_TILES * this.projection.config.elevationStep * sy;
+    if (background !== null) {
+      // Фон этажа: anchor (0, 0) — левый верхний угол в экранных координатах.
+      bounds[0] = world.position.x + background.position.x * sx;
+      bounds[1] = world.position.y + background.position.y * sy;
+      bounds[2] = w;
+      bounds[3] = h;
+      this.roomUniforms.uniforms.uMaxHeightPx = FLOOR_1_WALL_HEIGHT_TILES * this.projection.config.elevationStep * sy;
+    } else if (room !== null) {
+      // Запечённая комната P03: anchor (0.5) — прямоугольник отцентрован.
+      bounds[0] = world.position.x + room.position.x * sx - w * 0.5;
+      bounds[1] = world.position.y + room.position.y * sy - h * 0.5;
+      bounds[2] = w;
+      bounds[3] = h;
+      this.roomUniforms.uniforms.uMaxHeightPx = ROOM_MAX_HEIGHT_TILES * this.projection.config.elevationStep * sy;
+    }
     this.roomUniforms.update();
   }
 
   /**
-   * Применение визуальных данных этажа: калибровка проекции, фон-текстура и
-   * слой южных стен поверх игроков.
+   * Применение визуальных данных этажа: калибровка проекции, фон-текстура,
+   * слой южных стен поверх игроков и источники света из манифеста.
    *
    * Текстуры остаются в кэше PixiJS `Assets`: повторное применение не плодит
    * копии, а уничтожение сцены освобождает их вместе с renderer'ом.
@@ -1280,6 +1539,10 @@ export class PixiRenderer {
       sprite.zIndex = -100000;
       world.addChild(sprite);
       this.backgroundSprite = sprite;
+      // Динамический свет этажа: парные карты normal + data (AO/Height) рядом с albedo.
+      if (USE_DYNAMIC_LIGHT) {
+        await this.tryAttachFloorLightMaps(sprite, visuals.normalUrl, visuals.dataUrl);
+      }
     }
 
     // 4. Слой южных стен — в общем контейнере с игроками для правильной Y-сортировки.
@@ -1306,6 +1569,25 @@ export class PixiRenderer {
         layer.addChild(sprite);
         this.occlusionSprites.set(wall.roomId, { sprite, wall, alpha: 1 });
       }
+    }
+
+    // 5. Источники света из манифеста этажа (если есть).
+    // Берём из shadowModel, который строится в loadFloorVisuals из manifest.lights.
+    // Используем color, intensity, flicker из shadowModel если они есть.
+    if (this.shadowModel.lights.length > 0) {
+      const sceneLights: SceneLight[] = this.shadowModel.lights.map((shadowLight) => ({
+        id: shadowLight.lightId,
+        x: shadowLight.x,
+        y: shadowLight.y,
+        // Мерцающие (аварийные/настенные) лампы висят ниже потолочных.
+        z: shadowLight.flicker === undefined ? CEILING_LIGHT_HEIGHT_TILES : WALL_LIGHT_HEIGHT_TILES,
+        color: shadowLight.color ?? [0.95, 0.9, 0.8],
+        intensity: shadowLight.intensity ?? 1.5,
+        radius: shadowLight.radius,
+        enabled: true,
+        flicker: shadowLight.flicker,
+      }));
+      this.setLights(sceneLights);
     }
   }
 

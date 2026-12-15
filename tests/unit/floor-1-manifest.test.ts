@@ -38,7 +38,7 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
     expect(manifest.portals.filter((portal) => portal.kind === 'airlock')).toHaveLength(1);
   });
 
-  it('содержит 4 зоны, 6 точек спавна в Холле и 8 якорей приборов v1', () => {
+  it('содержит 4 зоны, 6 точек спавна в Холле и 9 якорей приборов v1 (включая генератор)', () => {
     const manifest = parseFloorManifest(manifestText);
     expect(manifest.zones).toHaveLength(4);
     expect(manifest.spawnPoints).toHaveLength(6);
@@ -49,13 +49,14 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
       expect(spawn.cell.gy).toBeGreaterThanOrEqual(3);
       expect(spawn.cell.gy).toBeLessThanOrEqual(4);
     }
-    expect(manifest.anchors).toHaveLength(8);
+    expect(manifest.anchors).toHaveLength(9);
     const kinds = manifest.anchors.map((anchor) => anchor.kind);
     expect(kinds).toContain('info_terminal');
     expect(kinds).toContain('trash_bin');
     expect(kinds).toContain('protocol_stand');
     expect(kinds).toContain('airlock_door');
     expect(kinds).toContain('evacuation_zone');
+    expect(kinds).toContain('generator');
     // Якорь установки очистки автор ещё не разместил на этапе — это контентный
     // пробел Трека B, а не дефект формата манифеста.
     expect(kinds).not.toContain('purifier');
@@ -66,6 +67,60 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
     expect(manifest.visuals?.albedo).toBe('/rooms/floor-1/floor-1-albedo.png');
     expect(manifest.visuals?.projection?.tileWidth).toBe(64);
     expect(manifest.visuals?.projection?.tileDepth).toBe(40);
+  });
+
+  it('содержит осмысленные источники света (lights) по зонам', () => {
+    const manifest = parseFloorManifest(manifestText);
+    expect(manifest.lights.length).toBeGreaterThan(0);
+    // Проверяем наличие ламп в разных зонах
+    const lightIds = manifest.lights.map((l) => l.lightId);
+    expect(lightIds).toContain('light_reception_main');
+    expect(lightIds).toContain('light_east_wing_north');
+    expect(lightIds).toContain('light_west_wing_north');
+    expect(lightIds).toContain('light_airlock_emergency');
+    expect(lightIds).toContain('light_south_wing_center');
+
+    // Проверяем разные цветовые температуры
+    const warmLights = manifest.lights.filter((l) => l.color && l.color[0] > l.color[2]);
+    const coolLights = manifest.lights.filter((l) => l.color && l.color[2] > l.color[0]);
+    expect(warmLights.length).toBeGreaterThan(0);
+    expect(coolLights.length).toBeGreaterThan(0);
+
+    // Проверяем мерцание у аварийной лампы
+    const emergency = manifest.lights.find((l) => l.lightId === 'light_airlock_emergency');
+    expect(emergency).toBeDefined();
+    expect(emergency?.flicker).toBeDefined();
+    expect(emergency?.flicker?.amount).toBeGreaterThan(0);
+  });
+
+  it('каждая лампа стоит в проходимой клетке своей зоны с запасом от стен и дверей', () => {
+    const manifest = parseFloorManifest(manifestText);
+    const walkable = new Set(manifest.cells.filter((cell) => cell.walkable).map((cell) => `${cell.gx},${cell.gy}`));
+    const doorCells = new Set(
+      manifest.portals.flatMap((portal) => portal.cells.map((cell) => `${cell.gx},${cell.gy}`)),
+    );
+    const zoneOf = new Map<string, string>();
+    for (const zone of manifest.zones) {
+      for (const cell of zone.cells) zoneOf.set(`${cell.gx},${cell.gy}`, zone.zoneId);
+    }
+
+    expect(manifest.lights.length).toBeGreaterThan(0);
+    for (const light of manifest.lights) {
+      const key = `${light.cell.gx},${light.cell.gy}`;
+      // Лампа не должна стоять в стене или в дверном проёме.
+      expect(walkable.has(key), `${light.lightId}: клетка не проходима`).toBe(true);
+      expect(doorCells.has(key), `${light.lightId}: лампа в дверном проёме`).toBe(false);
+      // Лампа принадлежит комнате (зоне) — иначе её не увидит ни одна тень.
+      expect(zoneOf.has(key), `${light.lightId}: клетка вне зон`).toBe(true);
+      // Запас >= 1 клетки: вокруг лампы нет стен и дверей.
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const neighbor = `${light.cell.gx + dx},${light.cell.gy + dy}`;
+          expect(walkable.has(neighbor), `${light.lightId}: рядом стена ${neighbor}`).toBe(true);
+          expect(doorCells.has(neighbor), `${light.lightId}: рядом дверь ${neighbor}`).toBe(false);
+        }
+      }
+    }
   });
 
   it('серверная модель полностью отбрасывает visuals (D302)', () => {

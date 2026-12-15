@@ -34,7 +34,7 @@
  *           A4, ответ на передачу, применение шприца, карточка протокола и
  *           структурированная match:v1:error — аддитивно к v1-каталогу
  */
-export const CONTRACTS_VERSION = '1.5.0';
+export const CONTRACTS_VERSION = '1.6.0';
 
 // --- базовые
 export * from './ids.js';

@@ -272,6 +272,16 @@ export const FloorAnchorSchema = z
   .strict();
 export type FloorAnchor = z.infer<typeof FloorAnchorSchema>;
 
+/** Опциональное мерцание источника света (для аварийных / неисправных ламп). */
+export const FloorLightFlickerSchema = z
+  .object({
+    speed: z.number().finite().positive(),
+    amount: z.number().finite().min(0).max(1),
+    seed: z.number().finite().optional(),
+  })
+  .strict();
+export type FloorLightFlicker = z.infer<typeof FloorLightFlickerSchema>;
+
 /** Источник света этажа (может зависеть от генератора). */
 export const FloorLightSchema = z
   .object({
@@ -291,6 +301,8 @@ export const FloorLightSchema = z
     generatorPowered: z.boolean().optional(),
     /** Якорь генератора, питающего свет (если `generatorPowered`). */
     generatorAnchorId: z.string().min(1).max(60).optional(),
+    /** Опциональное мерцание (для аварийных / неисправных ламп). */
+    flicker: FloorLightFlickerSchema.optional(),
   })
   .strict();
 export type FloorLight = z.infer<typeof FloorLightSchema>;

@@ -31,6 +31,18 @@ export interface ShadowLight {
   readonly radius: number;
   /** Комната источника; `null` — источник вне комнат (не влияет ни на кого). */
   readonly roomId: string | null;
+  /** Цвет RGB в диапазоне [0, 1]. */
+  readonly color?: readonly [number, number, number];
+  /** Яркость (обычно 0.8..2.5). */
+  readonly intensity?: number;
+  /** Опциональное мерцание (для аварийных / неисправных ламп). */
+  readonly flicker?:
+    | {
+        readonly speed: number;
+        readonly amount: number;
+        readonly seed?: number | undefined;
+      }
+    | undefined;
 }
 
 export interface FloorShadowModel {
@@ -58,7 +70,8 @@ export interface ShadowCastInput {
   readonly config: CharacterVisualConfig;
 }
 
-function roomOfCell(rooms: readonly ShadowRoom[], gx: number, gy: number): ShadowRoom | undefined {
+/** Комната, которой принадлежит клетка (gx, gy); `undefined` — вне всех зон. */
+export function roomAtCell(rooms: readonly ShadowRoom[], gx: number, gy: number): ShadowRoom | undefined {
   return rooms.find((room) => room.cells.some((cell) => cell.gx === gx && cell.gy === gy));
 }
 
@@ -87,13 +100,16 @@ export function buildFloorShadowModel(manifest: FloorManifest, config: Character
 
   if (manifest.lights.length > 0) {
     const lights: ShadowLight[] = manifest.lights.map((light) => {
-      const room = roomOfCell(rooms, light.cell.gx, light.cell.gy);
+      const room = roomAtCell(rooms, light.cell.gx, light.cell.gy);
       return {
         lightId: light.lightId,
         x: light.cell.gx + 0.5,
         y: light.cell.gy + 0.5,
         radius: light.radius,
         roomId: room?.roomId ?? null,
+        color: light.color ?? config.defaultLightColor,
+        intensity: light.intensity ?? config.defaultLightIntensity,
+        flicker: light.flicker,
       };
     });
     return { rooms, lights };
@@ -107,6 +123,8 @@ export function buildFloorShadowModel(manifest: FloorManifest, config: Character
       y: center.y,
       radius: config.defaultLightRadiusCells,
       roomId: room.roomId,
+      color: config.defaultLightColor,
+      intensity: config.defaultLightIntensity,
     };
   });
   return { rooms, lights };
@@ -121,7 +139,7 @@ export function buildFloorShadowModel(manifest: FloorManifest, config: Character
  */
 export function computeShadowCasts(input: ShadowCastInput): readonly ShadowCast[] {
   const { player, lights, rooms, config } = input;
-  const room = roomOfCell(rooms, Math.floor(player.x), Math.floor(player.y));
+  const room = roomAtCell(rooms, Math.floor(player.x), Math.floor(player.y));
   if (room === undefined) return [];
 
   const candidates = lights

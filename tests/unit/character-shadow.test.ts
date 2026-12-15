@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -92,6 +95,8 @@ describe('buildFloorShadowModel: источники света этажа', () =
     expect(first?.x).toBeCloseTo(1, 10);
     expect(first?.y).toBeCloseTo(1, 10);
     expect(first?.radius).toBe(CHARACTER_VISUAL_CONFIG.defaultLightRadiusCells);
+    expect(first?.color).toEqual([0.95, 0.9, 0.8]);
+    expect(first?.intensity).toBe(1.5);
   });
 
   it('использует lights манифеста, если они есть', () => {
@@ -106,6 +111,32 @@ describe('buildFloorShadowModel: источники света этажа', () =
     expect(model.lights[0]?.x).toBeCloseTo(0.5, 10);
     expect(model.lights[0]?.y).toBeCloseTo(0.5, 10);
     expect(model.lights[0]?.roomId).toBe('room-a');
+    // Значения по умолчанию для манифеста без color/intensity (добавляются в buildFloorShadowModel)
+    expect(model.lights[0]?.color).toEqual([0.95, 0.9, 0.8]);
+    expect(model.lights[0]?.intensity).toBe(1.5);
+  });
+
+  it('сохраняет color, intensity и flicker из манифеста', () => {
+    const manifest = manifestWithZones(['room-a']);
+    const withLights: FloorManifest = {
+      ...manifest,
+      lights: [
+        {
+          lightId: 'emergency-lamp',
+          cell: { gx: 1, gy: 1 },
+          radius: 4,
+          color: [1.0, 0.3, 0.2],
+          intensity: 2.0,
+          flicker: { speed: 5.0, amount: 0.4, seed: 1.0 },
+        },
+      ],
+    };
+    const model = buildFloorShadowModel(withLights, CHARACTER_VISUAL_CONFIG);
+    expect(model.lights).toHaveLength(1);
+    expect(model.lights[0]?.lightId).toBe('emergency-lamp');
+    expect(model.lights[0]?.color).toEqual([1.0, 0.3, 0.2]);
+    expect(model.lights[0]?.intensity).toBe(2.0);
+    expect(model.lights[0]?.flicker).toEqual({ speed: 5.0, amount: 0.4, seed: 1.0 });
   });
 });
 
@@ -241,5 +272,20 @@ describe('computeShadowCasts: тени силуэта', () => {
     expect(Math.abs(far?.scaleY ?? 0)).toBeLessThanOrEqual(
       CHARACTER_VISUAL_CONFIG.shadowBaseScale + CHARACTER_VISUAL_CONFIG.shadowStretch,
     );
+  });
+});
+
+describe('статичный контактный овал под персонажем отсутствует', () => {
+  it('не содержит параметров контактной тени в конфигурации персонажа', () => {
+    const keys = Object.keys(CHARACTER_VISUAL_CONFIG);
+    expect(keys.filter((key) => key.includes('contactShadow'))).toEqual([]);
+    expect(keys.filter((key) => key.includes('aoOval'))).toEqual([]);
+  });
+
+  it('рендерер не создаёт контактный овал под подошвами', () => {
+    const source = readFileSync(join(process.cwd(), 'client/src/game-world/pixi/PixiRenderer.ts'), 'utf8');
+    expect(source).not.toContain('contactShadow');
+    // Овал под ногами рисовался через Graphics.ellipse — такой спрайт не должен появляться.
+    expect(source).not.toMatch(/\.ellipse\(/);
   });
 });

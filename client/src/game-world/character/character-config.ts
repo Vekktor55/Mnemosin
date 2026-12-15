@@ -17,12 +17,6 @@ export interface CharacterVisualConfig {
   readonly maxWalkRate: number;
   /** Угловая скорость плавного поворота персонажа, градусов/с. */
   readonly turnSpeedDegPerSec: number;
-  /** Прозрачность контактного AO-овала под подошвами. */
-  readonly contactShadowAlpha: number;
-  /** Ширина контактного AO-овала в долях тайла. */
-  readonly contactShadowWidthTiles: number;
-  /** Глубина контактного AO-овала в долях тайла. */
-  readonly contactShadowDepthTiles: number;
   /** Сколько теневых силуэтов рисуется на персонажа. */
   readonly maxShadowSprites: number;
   /** Максимальная прозрачность одного теневого силуэта. */
@@ -37,6 +31,18 @@ export interface CharacterVisualConfig {
   readonly shadowOffsetCells: number;
   /** Радиус автоматически сгенерированного потолочного источника света, клетки. */
   readonly defaultLightRadiusCells: number;
+  /** Цвет автоматически сгенерированного источника света (RGB 0..1). */
+  readonly defaultLightColor: readonly [number, number, number];
+  /** Яркость автоматически сгенерированного источника света. */
+  readonly defaultLightIntensity: number;
+  /** Коэффициент отклика персонажа на свет ламп. */
+  readonly lightResponseGain: number;
+  /** Насыщенность цветового отклика (0 — только яркость, 1 — цвет лампы). */
+  readonly lightResponseSaturation: number;
+  /** Минимальная яркость персонажа в неосвещённой комнате (0..1). */
+  readonly lightResponseMinBrightness: number;
+  /** Максимальная яркость отклика (1 — без пересвета). */
+  readonly lightResponseMaxBrightness: number;
 }
 
 export const CHARACTER_VISUAL_CONFIG: CharacterVisualConfig = Object.freeze({
@@ -46,9 +52,6 @@ export const CHARACTER_VISUAL_CONFIG: CharacterVisualConfig = Object.freeze({
   minWalkRate: 0.55,
   maxWalkRate: 1.15,
   turnSpeedDegPerSec: 720,
-  contactShadowAlpha: 0.16,
-  contactShadowWidthTiles: 0.3,
-  contactShadowDepthTiles: 0.12,
   maxShadowSprites: 2,
   shadowMaxAlpha: 0.35,
   shadowMaxSkewRadians: 0.22,
@@ -56,4 +59,10 @@ export const CHARACTER_VISUAL_CONFIG: CharacterVisualConfig = Object.freeze({
   shadowBaseScale: 0.45,
   shadowOffsetCells: 0.35,
   defaultLightRadiusCells: 4.5,
+  defaultLightColor: [0.95, 0.9, 0.8] as const,
+  defaultLightIntensity: 1.5,
+  lightResponseGain: 1.0,
+  lightResponseSaturation: 0.6,
+  lightResponseMinBrightness: 0.35,
+  lightResponseMaxBrightness: 1.0,
 });

@@ -96,7 +96,7 @@ export {
   parseHeroSheetManifest,
 } from './game-world/character/hero-sheet.js';
 export type { HeroSheetManifest } from './game-world/character/hero-sheet.js';
-export { buildFloorShadowModel, computeShadowCasts } from './game-world/character/character-shadow.js';
+export { buildFloorShadowModel, computeShadowCasts, roomAtCell } from './game-world/character/character-shadow.js';
 export type {
   FloorShadowModel,
   ShadowCast,
@@ -104,6 +104,25 @@ export type {
   ShadowLight,
   ShadowRoom,
 } from './game-world/character/character-shadow.js';
+
+// --- Освещение сцены: мерцание ламп и отклик персонажа (чистый модуль)
+export {
+  computeCharacterLightResponse,
+  effectiveLightIntensity,
+  isLightVisibleInViewport,
+  screenRectToLocal,
+  tintWithLight,
+} from './game-world/lighting/scene-lighting.js';
+export type {
+  CharacterLightResponse,
+  CharacterLightResponseInput,
+  FlickerDefinition,
+  LightIntensitySource,
+  LightProjectionMetrics,
+  LightVisibilityInput,
+  LocalRectInput,
+  ScreenRect,
+} from './game-world/lighting/scene-lighting.js';
 
 // --- Клиентская коллизия (чистый модуль, node-тестируемый)
 export {

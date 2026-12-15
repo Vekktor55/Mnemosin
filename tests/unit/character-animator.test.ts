@@ -280,12 +280,12 @@ describe('parseHeroSheetManifest: манифест спрайт-листа', () 
     expect(parsed.animations['walk_up']?.row).toBe(12);
   });
 
-  it('читает фактический hero-sheet.json как 8-way атлас 20×16', () => {
+  it('читает фактический hero-sheet.json как 8-way атлас 64×16', () => {
     const parsed = parseHeroSheetManifest(
       JSON.parse(readFileSync(join(process.cwd(), 'client/public/characters/hero-sheet.json'), 'utf8')),
     );
     expect(parsed.directions).toEqual(CHARACTER_DIRECTIONS_8);
-    expect(parsed.columns).toBe(20);
+    expect(parsed.columns).toBe(64);
     expect(parsed.rows).toBe(16);
     expect(parsed.animations['walk_down_right']).toBeDefined();
     expect(parsed.animations['idle_up_left']).toBeDefined();
