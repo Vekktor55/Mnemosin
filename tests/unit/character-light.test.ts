@@ -4,7 +4,9 @@ import {
   CHARACTER_VISUAL_CONFIG,
   computeCharacterLightResponse,
   effectiveLightIntensity,
+  isDynamicLight,
   isLightVisibleInViewport,
+  partitionSceneLights,
   screenRectToLocal,
   tintWithLight,
   type ShadowLight,
@@ -253,5 +255,26 @@ describe('область фильтра в локальных координат
     expect(area.width).toBeCloseTo(1920, 6);
     expect(area.height).toBeCloseTo(1080, 6);
     expect(area.x).toBeLessThanOrEqual(area.x + area.width);
+  });
+});
+
+describe('разделение статических и динамических ламп для кэша фона', () => {
+  it('считает динамической только лампу с ненулевой глубиной и скоростью мерцания', () => {
+    expect(isDynamicLight({})).toBe(false);
+    expect(isDynamicLight({ flicker: { speed: 6, amount: 0 } })).toBe(false);
+    expect(isDynamicLight({ flicker: { speed: 0, amount: 0.4 } })).toBe(false);
+    expect(isDynamicLight({ flicker: { speed: 6.5, amount: 0.35, seed: 1.4 } })).toBe(true);
+  });
+
+  it('разделяет набор ламп на статические (в RenderTexture) и динамические (в кадре)', () => {
+    const lights = [
+      { id: 'ceiling_1', intensity: 1.5 },
+      { id: 'ceiling_2', intensity: 1.4, flicker: { speed: 4, amount: 0 } },
+      { id: 'airlock_emergency', intensity: 2.1, flicker: { speed: 6.5, amount: 0.35, seed: 1.4 } },
+      { id: 'ceiling_3', intensity: 1.2 },
+    ];
+    const { staticLights, dynamicLights } = partitionSceneLights(lights);
+    expect(staticLights.map((light) => light.id)).toEqual(['ceiling_1', 'ceiling_2', 'ceiling_3']);
+    expect(dynamicLights.map((light) => light.id)).toEqual(['airlock_emergency']);
   });
 });

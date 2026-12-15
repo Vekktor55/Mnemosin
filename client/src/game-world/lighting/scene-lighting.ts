@@ -43,6 +43,30 @@ export function effectiveLightIntensity(light: LightIntensitySource, timeSec: nu
   return Math.max(0, intensity);
 }
 
+/** Является ли источник света динамическим (меняет яркость во времени). */
+export function isDynamicLight(light: Pick<LightIntensitySource, 'flicker'>): boolean {
+  return light.flicker !== undefined && light.flicker.amount > 0 && light.flicker.speed !== 0;
+}
+
+/**
+ * Делит источники света на статические (запекаемые в кэш фона) и динамические
+ * (мерцающие, пересчитываемые в каждом кадре).
+ */
+export function partitionSceneLights<T extends Pick<LightIntensitySource, 'flicker'>>(
+  lights: readonly T[],
+): { readonly staticLights: readonly T[]; readonly dynamicLights: readonly T[] } {
+  const staticLights: T[] = [];
+  const dynamicLights: T[] = [];
+  for (const light of lights) {
+    if (isDynamicLight(light)) {
+      dynamicLights.push(light);
+    } else {
+      staticLights.push(light);
+    }
+  }
+  return { staticLights, dynamicLights };
+}
+
 /** Отклик персонажа на освещение комнаты. */
 export interface CharacterLightResponse {
   /** Множитель цвета персонажа (RGB 0..1). */

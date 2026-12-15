@@ -101,12 +101,18 @@ export class V1Session implements WsV1MatchPort {
   private cachedFloorIndex: number | null = null;
   private cachedAnchors: readonly FloorAnchor[] = [];
   private cachedZones: readonly FloorZone[] = [];
-  /** Подпись опубликованного состояния: позволяет отличать «ничего не изменилось» от тика. */
-  private lastPublishedSignature: string | null = null;
+  private cachedAnchorsJson = '[]';
+  private cachedZonesJson = '[]';
+  private readonly cachedMatchIdJson: string;
+  /** Хеш опубликованного состояния (без аллокаций строк на каждый тик). */
+  private hasPublishedState = false;
+  private lastPublishedHashA = 0;
+  private lastPublishedHashB = 0;
   private lastPublishedAtMs = 0;
 
   constructor(options: V1SessionOptions) {
     this.matchId = options.matchId;
+    this.cachedMatchIdJson = JSON.stringify(options.matchId);
     this.config = V1RuntimeConfigSchema.parse(options.config);
     this.manifests = prototypeFloorManifests(options.manifests, this.config.match.totalFloors);
     this.idGenerator = options.idGenerator ?? randomUUID;
@@ -221,8 +227,8 @@ export class V1Session implements WsV1MatchPort {
     // Шторм `match:v1:state` на каждом тике запрещён: публикуем только при реальном
     // изменении состояния либо троттлингом 5 Гц, когда идёт активный hold/scan
     // либо матч в фазе шлюза (там клиенту нужен живой таймер голосования).
-    const signature = this.computeStateSignature();
-    const changed = signature !== this.lastPublishedSignature;
+    const [hashA, hashB] = this.computeStateHash();
+    const changed = !this.hasPublishedState || hashA !== this.lastPublishedHashA || hashB !== this.lastPublishedHashB;
     const throttled = this.needsPeriodicPublish() && now - this.lastPublishedAtMs >= this.publishThrottleMs;
     if (changed || throttled) this.publishAll(now);
   }
@@ -472,7 +478,9 @@ export class V1Session implements WsV1MatchPort {
   }
 
   private cancelDistantHolds(): void {
-    for (const hold of [...this.mechanics.getWorldState().holds.values()]) {
+    const holds = this.mechanics.getWorldState().holds;
+    if (holds.size === 0) return;
+    for (const hold of [...holds.values()]) {
       const player = this.mechanics.getPlayer(hold.participantId);
       const participant = this.lifecycle
         .getState()
@@ -496,71 +504,104 @@ export class V1Session implements WsV1MatchPort {
   }
 
   private publishAll(nowMs: number): void {
-    for (const attachment of [...this.attachments.values()]) this.publishParticipant(attachment, nowMs);
+    if (this.attachments.size > 0) {
+      const shared = this.buildSharedPublishState();
+      for (const attachment of [...this.attachments.values()]) {
+        this.publishParticipant(attachment, nowMs, shared);
+      }
+    }
     this.markPublished(nowMs);
   }
 
-  /** Отметка факта публикации: базовая подпись состояния и время последней рассылки. */
+  /** Отметка факта публикации: базовый хеш состояния и время последней рассылки. */
   private markPublished(nowMs: number): void {
-    this.lastPublishedSignature = this.computeStateSignature();
+    const [hashA, hashB] = this.computeStateHash();
+    this.hasPublishedState = true;
+    this.lastPublishedHashA = hashA;
+    this.lastPublishedHashB = hashB;
     this.lastPublishedAtMs = nowMs;
   }
 
   /**
-   * Подпись значимых частей состояния.
+   * 64-битный хеш (пара 32-битных FNV-1a) значимых частей состояния без аллокаций.
    *
    * Включает только то, что меняет проекцию для клиента: фазу/этаж, статусы
    * участников, удержания и сканы, симптомы, передачи, приборы, терминал и
    * завершённые задачи. Прогресс удержания сюда не входит — он обновляется
-   * троттлингом, иначе подпись менялась бы на каждом тике.
+   * троттлингом, иначе хеш менялся бы на каждом тике.
    */
-  private computeStateSignature(): string {
+  private computeStateHash(): readonly [number, number] {
     const matchState = this.lifecycle.getState();
     const world = this.mechanics.getWorldState();
-    const participants = matchState.participants
-      .map((participant) => `${participant.participantId}:${participant.status}`)
-      .join(',');
-    const holds = [...world.holds.values()]
-      .map((hold) => `${hold.participantId}@${hold.anchorId}`)
-      .sort()
-      .join(',');
-    const scans = [...world.scans.values()]
-      .map((scan) => `${scan.scanId}:${scan.cancelled ? 'cancelled' : 'active'}`)
-      .join(',');
-    const symptoms = [...world.players.values()]
-      .map(
-        (player) =>
-          `${player.participantId}:${player.roleKnown ? '1' : '0'}:${player.symptomsActive ? '1' : '0'}:${slotKey(player.inventory.activeSlot)}:${slotKey(player.inventory.hiddenSlot)}`,
-      )
-      .join(',');
-    const distortions = [...world.players.keys()]
-      .map(
-        (participantId) =>
-          `${participantId}:${this.perception
-            .getFlags(participantId)
-            .map((flag) => flag.distortionId)
-            .join(',')}`,
-      )
-      .join(',');
-    const transfers = [...world.transfers.values()]
-      .map((transfer) => `${transfer.transferId}:${transfer.status}`)
-      .join(',');
-    return [
-      matchState.phase,
-      matchState.currentFloorIndex,
-      matchState.reachedAirlockParticipantIds.length,
-      participants,
-      holds,
-      scans,
-      symptoms,
-      distortions,
-      transfers,
-      world.purifier.status,
-      world.generator.status,
-      world.terminalLog.length,
-      world.completedTaskIds.size,
-      this.scanCompletions.length,
-    ].join('|');
+    let hA = 0x811c9dc5;
+    let hB = 0x9e3779b9;
+
+    const mixInt = (value: number): void => {
+      hA = Math.imul(hA ^ value, 0x01000193);
+      hB = Math.imul(hB ^ (value + 0x517cc1b7), 0x85ebca6b);
+    };
+    const mixStr = (text: string): void => {
+      mixInt(text.length);
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        hA = Math.imul(hA ^ code, 0x01000193);
+        hB = Math.imul(hB ^ (code + i), 0x85ebca6b);
+      }
+    };
+
+    mixStr(matchState.phase);
+    mixInt(matchState.currentFloorIndex);
+    mixInt(matchState.reachedAirlockParticipantIds.length);
+
+    mixInt(matchState.participants.length);
+    for (const participant of matchState.participants) {
+      mixStr(participant.participantId);
+      mixStr(participant.status);
+    }
+
+    // Удержания комбинируются коммутативно (XOR + сумма), чтобы порядок в Map не влиял на хеш.
+    let holdsXor = 0;
+    let holdsSum = 0;
+    for (const hold of world.holds.values()) {
+      const entryHash = fnv1aPair(hold.participantId, hold.anchorId);
+      holdsXor ^= entryHash;
+      holdsSum = (holdsSum + entryHash) | 0;
+    }
+    mixInt(world.holds.size);
+    mixInt(holdsXor);
+    mixInt(holdsSum);
+
+    mixInt(world.scans.size);
+    for (const scan of world.scans.values()) {
+      mixStr(scan.scanId);
+      mixInt(scan.cancelled ? 1 : 0);
+    }
+
+    mixInt(world.players.size);
+    for (const player of world.players.values()) {
+      mixStr(player.participantId);
+      mixInt(player.roleKnown ? 1 : 0);
+      mixInt(player.symptomsActive ? 1 : 0);
+      mixSlot(player.inventory.activeSlot, mixStr);
+      mixSlot(player.inventory.hiddenSlot, mixStr);
+      const flags = this.perception.getFlags(player.participantId);
+      mixInt(flags.length);
+      for (const flag of flags) mixStr(flag.distortionId);
+    }
+
+    mixInt(world.transfers.size);
+    for (const transfer of world.transfers.values()) {
+      mixStr(transfer.transferId);
+      mixStr(transfer.status);
+    }
+
+    mixStr(world.purifier.status);
+    mixStr(world.generator.status);
+    mixInt(world.terminalLog.length);
+    mixInt(world.completedTaskIds.size);
+    mixInt(this.scanCompletions.length);
+
+    return [hA | 0, hB | 0];
   }
 
   /**
@@ -574,7 +615,10 @@ export class V1Session implements WsV1MatchPort {
     if (this.lifecycle.getState().phase === 'airlock') return true;
     const world = this.mechanics.getWorldState();
     if (world.holds.size > 0) return true;
-    return [...world.scans.values()].some((scan) => !scan.cancelled && scan.elapsedMs < scan.durationMs);
+    for (const scan of world.scans.values()) {
+      if (!scan.cancelled && scan.elapsedMs < scan.durationMs) return true;
+    }
+    return false;
   }
 
   /** Кеш сериализуемых якорей и зон этажа: пересобирается только при смене этажа. */
@@ -583,6 +627,8 @@ export class V1Session implements WsV1MatchPort {
     this.cachedFloorIndex = floorIndex;
     this.cachedAnchors = manifest.anchors.map((anchor) => ({ ...anchor, cell: { ...anchor.cell } }));
     this.cachedZones = manifest.zones.map((zone) => ({ ...zone, cells: zone.cells.map((cell) => ({ ...cell })) }));
+    this.cachedAnchorsJson = JSON.stringify(this.cachedAnchors);
+    this.cachedZonesJson = JSON.stringify(this.cachedZones);
   }
 
   private ensureFloorCache(floorIndex: number): void {
@@ -590,17 +636,38 @@ export class V1Session implements WsV1MatchPort {
     this.refreshFloorCache(floorIndex);
   }
 
-  /** Приватность до сериализации: каждый пакет строится заново для одного адресата. */
-  private publishParticipant(attachment: WsV1Attachment, nowMs: number): void {
-    const participantId = attachment.participantId;
+  /**
+   * Общая (публичная) часть рассылки: строится и сериализуется один раз на тик
+   * до цикла по получателям, вместо N повторных `buildPublicView` + `JSON.stringify`.
+   */
+  private buildSharedPublishState() {
     const matchState = this.lifecycle.getState();
     const world = this.mechanics.getWorldState();
+    this.ensureFloorCache(matchState.currentFloorIndex);
+    const projectionOptions = { terminal: null, hasGenerator: this.mechanics.currentFloorHasGenerator() } as const;
+    const publicView = buildPublicView(world, matchState, projectionOptions);
+    const airlock = this.lifecycle.getPublicProjection().airlock;
+    return {
+      matchState,
+      world,
+      projectionOptions,
+      publicViewJson: JSON.stringify(publicView),
+      airlockJson: JSON.stringify(airlock),
+    };
+  }
+
+  /** Приватность до сериализации: личный слой строится и сериализуется отдельно для каждого адресата. */
+  private publishParticipant(
+    attachment: WsV1Attachment,
+    nowMs: number,
+    shared?: ReturnType<V1Session['buildSharedPublishState']>,
+  ): void {
+    const participantId = attachment.participantId;
+    const state = shared ?? this.buildSharedPublishState();
+    const { matchState, world, projectionOptions, publicViewJson, airlockJson } = state;
     const participant = matchState.participants.find((candidate) => candidate.participantId === participantId);
     if (participant === undefined) return;
     try {
-      this.ensureFloorCache(matchState.currentFloorIndex);
-      const projectionOptions = { terminal: null, hasGenerator: this.mechanics.currentFloorHasGenerator() } as const;
-      const publicView = buildPublicView(world, matchState, projectionOptions);
       const playerView =
         participant.status === 'active'
           ? {
@@ -617,17 +684,18 @@ export class V1Session implements WsV1MatchPort {
         participant.status === 'observer'
           ? buildObserverView(world, matchState, participantId, projectionOptions)
           : null;
-      const envelope = this.envelope('match:v1:state', {
-        matchId: this.matchId,
-        serverNowMs: nowMs,
-        publicView,
-        playerView,
-        observerView,
-        anchors: this.cachedAnchors,
-        zones: this.cachedZones,
-        airlock: this.lifecycle.getPublicProjection().airlock,
-      });
-      attachment.send(JSON.stringify(envelope));
+      const messageId = MessageId.parse(this.idGenerator());
+      const serialized =
+        `{"protocolVersion":"v1","schemaVersion":1,"messageId":${JSON.stringify(messageId)},"type":"match:v1:state","payload":{` +
+        `"matchId":${this.cachedMatchIdJson},` +
+        `"serverNowMs":${nowMs},` +
+        `"publicView":${publicViewJson},` +
+        `"playerView":${JSON.stringify(playerView)},` +
+        `"observerView":${JSON.stringify(observerView)},` +
+        `"anchors":${this.cachedAnchorsJson},` +
+        `"zones":${this.cachedZonesJson},` +
+        `"airlock":${airlockJson}}}`;
+      attachment.send(serialized);
     } catch (error) {
       this.onError?.(error);
     }
@@ -650,23 +718,25 @@ export class V1Session implements WsV1MatchPort {
   }
 
   private ownScan(participantId: ParticipantId) {
-    const scan = [...this.mechanics.getWorldState().scans.values()].find(
-      (candidate) => candidate.detectiveParticipantId === participantId && !candidate.cancelled,
-    );
-    if (scan === undefined) return null;
-    return {
-      targetParticipantId: scan.targetParticipantId,
-      progress01: Math.min(1, scan.elapsedMs / scan.durationMs),
-      remainingMs: Math.max(0, scan.durationMs - scan.elapsedMs),
-    };
+    for (const scan of this.mechanics.getWorldState().scans.values()) {
+      if (scan.detectiveParticipantId === participantId && !scan.cancelled) {
+        return {
+          targetParticipantId: scan.targetParticipantId,
+          progress01: Math.min(1, scan.elapsedMs / scan.durationMs),
+          remainingMs: Math.max(0, scan.durationMs - scan.elapsedMs),
+        };
+      }
+    }
+    return null;
   }
 
   private incomingTransfer(participantId: ParticipantId) {
-    return (
-      [...this.mechanics.getWorldState().transfers.values()].find(
-        (transfer) => transfer.toParticipantId === participantId && transfer.status === 'pending',
-      ) ?? null
-    );
+    for (const transfer of this.mechanics.getWorldState().transfers.values()) {
+      if (transfer.toParticipantId === participantId && transfer.status === 'pending') {
+        return transfer;
+      }
+    }
+    return null;
   }
 
   private sendItemAck(participantId: ParticipantId, result: V1ItemOperationResult): void {
@@ -832,20 +902,37 @@ function distance(a: V1WorldPosition, b: V1WorldPosition): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-/** Компактный ключ слота инвентаря: приватный факт, попадающий в playerView. */
-function slotKey(slot: V1ActiveSlot | V1HiddenSlot): string {
+/** Вмешивает приватный слот инвентаря в хеш состояния без промежуточных строк. */
+function mixSlot(slot: V1ActiveSlot | V1HiddenSlot, mixStr: (text: string) => void): void {
+  mixStr(slot.kind);
   switch (slot.kind) {
     case 'empty':
-      return 'empty';
+      return;
     case 'syringe':
-      return `syringe:${slot.syringeId}`;
+      mixStr(slot.syringeId);
+      return;
     case 'task_item':
-      return `task_item:${slot.itemId}`;
+      mixStr(slot.itemId);
+      return;
     case 'neutralizer':
-      return `neutralizer:${slot.neutralizerId}`;
+      mixStr(slot.neutralizerId);
+      return;
     case 'evidence_capsule':
-      return `evidence:${slot.evidenceId}`;
+      mixStr(slot.evidenceId);
+      return;
   }
+}
+
+function fnv1aPair(first: string, second: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < first.length; i += 1) {
+    hash = Math.imul(hash ^ first.charCodeAt(i), 0x01000193);
+  }
+  hash = Math.imul(hash ^ 0x40, 0x01000193);
+  for (let i = 0; i < second.length; i += 1) {
+    hash = Math.imul(hash ^ second.charCodeAt(i), 0x01000193);
+  }
+  return hash | 0;
 }
 
 function distanceToAnchor(position: V1WorldPosition, anchor: FloorManifest['anchors'][number]): number {

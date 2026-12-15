@@ -109,7 +109,9 @@ export type {
 export {
   computeCharacterLightResponse,
   effectiveLightIntensity,
+  isDynamicLight,
   isLightVisibleInViewport,
+  partitionSceneLights,
   screenRectToLocal,
   tintWithLight,
 } from './game-world/lighting/scene-lighting.js';
