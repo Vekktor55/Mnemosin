@@ -3,8 +3,8 @@
  * сторы удалены вместе с v3-протоколом (P05-A удалил Turn/GM/Chat из шлюза).
  */
 export { connectionStore } from './connection.js';
-export { gameStore, EMPTY_GAME_HUD, setGameHud } from './game.js';
-export type { GameHudState } from './game.js';
+export { gameStore, EMPTY_GAME_HUD, setGameHud, playerPositionStore, setPlayerPosition } from './game.js';
+export type { GameHudState, PlayerPositionState } from './game.js';
 export {
   v1Store,
   EMPTY_V1_STATE,

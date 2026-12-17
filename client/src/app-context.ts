@@ -15,7 +15,7 @@ import { PixiRenderer } from './game-world/pixi/PixiRenderer.js';
 import { loadFloorVisuals } from './game-world/room/floor-visuals.js';
 import { parseNetworkProfile } from './game-world/net/profile.js';
 import { connectionStore } from './stores/connection.js';
-import { gameStore, EMPTY_GAME_HUD } from './stores/game.js';
+import { gameStore, EMPTY_GAME_HUD, setPlayerPosition } from './stores/game.js';
 import { clearV1Feedback, handleV1Message, resetV1State, setV1Error } from './stores/v1.js';
 import { clearIdentity, purgeTokensFromLocalStorage, type ClientIdentity } from './lib/privacy.js';
 
@@ -83,6 +83,7 @@ export function teardownGame(): void {
   }
   connectionStore.set(IDLE_SNAPSHOT);
   gameStore.set(EMPTY_GAME_HUD);
+  setPlayerPosition(0, 0, true);
   resetV1State();
 }
 

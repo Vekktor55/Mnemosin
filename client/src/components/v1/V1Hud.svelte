@@ -12,7 +12,7 @@
   } from '@mnemosin/contracts';
 
   import { sendV1Command } from '../../app-context.js';
-  import { clearV1Feedback, closeV1Modals, gameStore, v1Store } from '../../stores/index.js';
+  import { clearV1Feedback, closeV1Modals, playerPositionStore, v1Store } from '../../stores/index.js';
   import V1AirlockPanel from './V1AirlockPanel.svelte';
   import V1Modal from './V1Modal.svelte';
 
@@ -42,12 +42,12 @@
   };
 
   const v1 = $derived($v1Store);
-  const game = $derived($gameStore);
+  const playerPos = $derived($playerPositionStore);
   const snapshot = $derived(v1.state);
   const player = $derived(snapshot?.playerView ?? null);
   const observer = $derived(snapshot?.observerView ?? null);
   const publicView = $derived(snapshot?.publicView ?? null);
-  const nearest = $derived(findNearestAnchor(snapshot, game.ownX, game.ownY));
+  const nearest = $derived(findNearestAnchor(snapshot, playerPos.ownX, playerPos.ownY));
   const targets = $derived(
     (publicView?.participants ?? []).filter(
       (participant) => participant.status === 'active' && participant.participantId !== player?.participantId,

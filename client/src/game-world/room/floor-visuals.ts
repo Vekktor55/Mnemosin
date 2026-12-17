@@ -103,19 +103,21 @@ export async function loadFloorVisuals(
   occlusionUrl: string = FLOOR_1_OCCLUSION_URL,
 ): Promise<FloorVisualsPayload | null> {
   try {
-    const manifestResponse = await fetchImpl(manifestUrl);
+    const [manifestResponse, occlusionResponse] = await Promise.all([
+      fetchImpl(manifestUrl),
+      fetchImpl(occlusionUrl).catch(() => null),
+    ]);
     if (!manifestResponse.ok) return null;
     const manifest = FloorManifestSchema.parse(await manifestResponse.json());
 
     let occlusionWalls: readonly FloorOcclusionWall[] = manifest.visuals?.occlusionWalls ?? [];
-    try {
-      const occlusionResponse = await fetchImpl(occlusionUrl);
-      if (occlusionResponse.ok) {
+    if (occlusionResponse !== null && occlusionResponse.ok) {
+      try {
         const parsed = parseOcclusionWalls(await occlusionResponse.json());
         if (parsed.length > 0) occlusionWalls = parsed;
+      } catch {
+        // некорректный файл прозрачности — используем стены из манифеста
       }
-    } catch {
-      // отдельного файла может не быть — тогда берём стены из манифеста
     }
 
     // Передаём геометрию без потери optional-полей: пустой portalId не должен

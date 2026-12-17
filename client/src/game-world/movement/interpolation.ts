@@ -97,4 +97,14 @@ export class InterpolationBuffer {
   participantIds(): string[] {
     return [...this.buffers.keys()];
   }
+
+  /** Итератор ключей без аллокации массива на каждый кадр. */
+  participantIdIterator(): IterableIterator<string> {
+    return this.buffers.keys();
+  }
+
+  /** Количество отслеживаемых удалённых сущностей без аллокации массива. */
+  participantCount(): number {
+    return this.buffers.size;
+  }
 }

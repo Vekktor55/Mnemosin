@@ -89,16 +89,18 @@ export function computeWallSortY(
   triggerRects: ReadonlyArray<{ minX: number; minY: number; maxX: number; maxY: number }>,
   referenceX: number,
 ): number {
-  // Ищем все прямоугольники, в которые попадает referenceX
-  const matching = triggerRects.filter((r) => referenceX >= r.minX && referenceX <= r.maxX);
+  let hasMatching = false;
+  let minMatchingMaxY = Number.POSITIVE_INFINITY;
+  let maxOverallMaxY = Number.NEGATIVE_INFINITY;
 
-  if (matching.length > 0) {
-    // Игрок стоит по X над стеной — возвращаем минимальную maxY (южную кромку)
-    // Для L-образных комнат (например, 03_Ресепшен) это вернёт южную кромку именно того крыла,
-    // над которым стоит игрок.
-    return Math.min(...matching.map((r) => r.maxY));
+  for (let i = 0; i < triggerRects.length; i += 1) {
+    const r = triggerRects[i]!;
+    if (r.maxY > maxOverallMaxY) maxOverallMaxY = r.maxY;
+    if (referenceX >= r.minX && referenceX <= r.maxX) {
+      hasMatching = true;
+      if (r.maxY < minMatchingMaxY) minMatchingMaxY = r.maxY;
+    }
   }
 
-  // Игрок не стоит по X над стеной — возвращаем максимальную maxY (стена рисуется НАД игроком)
-  return Math.max(...triggerRects.map((r) => r.maxY));
+  return hasMatching ? minMatchingMaxY : maxOverallMaxY;
 }

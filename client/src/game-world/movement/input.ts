@@ -37,7 +37,12 @@ const KEY_TO_AXIS: Readonly<Record<string, MoveKey>> = Object.freeze({
 
 export interface KeyEventLike {
   readonly code: string;
+  readonly altKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
 }
+
+const MODIFIER_RESET_CODES = new Set(['AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
 
 export interface EventTargetLike {
   addEventListener(type: 'keydown', listener: (event: KeyEventLike) => void): void;
@@ -62,7 +67,8 @@ export interface VisibilityTargetLike {
  * «прокручивать» движение, пока вкладка неактивна.
  */
 export class KeyboardInputController {
-  private readonly pressed = new Set<MoveKey>();
+  /** Физические `event.code` (KeyW и ArrowUp отслеживаются независимо). */
+  private readonly pressedCodes = new Set<string>();
   private direction: MovementInput = { directionX: 0, directionY: 0 };
   private onChange: (() => void) | null = null;
   private target: EventTargetLike | null = null;
@@ -70,16 +76,26 @@ export class KeyboardInputController {
   private visibilityTarget: VisibilityTargetLike | null = null;
 
   private readonly onKeyDown = (event: KeyEventLike): void => {
+    // Alt / Ctrl / Meta (например, Alt+Shift для смены раскладки или системное меню)
+    // часто «съедают» последующий keyup в браузере — сбрасываем движение сразу.
+    if (
+      event.altKey === true ||
+      event.ctrlKey === true ||
+      event.metaKey === true ||
+      MODIFIER_RESET_CODES.has(event.code)
+    ) {
+      if (this.pressedCodes.size > 0) this.clearAll();
+      return;
+    }
     const axis = KEY_TO_AXIS[event.code];
-    if (axis === undefined || this.pressed.has(axis)) return;
-    this.pressed.add(axis);
+    if (axis === undefined || this.pressedCodes.has(event.code)) return;
+    this.pressedCodes.add(event.code);
     this.recompute();
   };
 
   private readonly onKeyUp = (event: KeyEventLike): void => {
-    const axis = KEY_TO_AXIS[event.code];
-    if (axis === undefined || !this.pressed.has(axis)) return;
-    this.pressed.delete(axis);
+    if (!this.pressedCodes.has(event.code)) return;
+    this.pressedCodes.delete(event.code);
     this.recompute();
   };
 
@@ -99,6 +115,11 @@ export class KeyboardInputController {
     target.addEventListener('keydown', this.onKeyDown);
     target.addEventListener('keyup', this.onKeyUp);
     windowTarget.addEventListener('blur', this.onBlur);
+    const extraWindow = windowTarget as unknown as {
+      addEventListener?: (type: string, listener: () => void) => void;
+    };
+    extraWindow.addEventListener?.('contextmenu', this.onBlur);
+    extraWindow.addEventListener?.('pagehide', this.onBlur);
     visibilityTarget.addEventListener('visibilitychange', this.onVisibility);
   }
 
@@ -107,9 +128,18 @@ export class KeyboardInputController {
       this.target.removeEventListener('keydown', this.onKeyDown);
       this.target.removeEventListener('keyup', this.onKeyUp);
     }
-    if (this.windowTarget !== null) this.windowTarget.removeEventListener('blur', this.onBlur);
+    if (this.windowTarget !== null) {
+      this.windowTarget.removeEventListener('blur', this.onBlur);
+      const extraWindow = this.windowTarget as unknown as {
+        removeEventListener?: (type: string, listener: () => void) => void;
+      };
+      extraWindow.removeEventListener?.('contextmenu', this.onBlur);
+      extraWindow.removeEventListener?.('pagehide', this.onBlur);
+    }
     if (this.visibilityTarget !== null)
       this.visibilityTarget.removeEventListener('visibilitychange', this.onVisibility);
+    this.pressedCodes.clear();
+    this.direction = { directionX: 0, directionY: 0 };
     this.target = null;
     this.windowTarget = null;
     this.visibilityTarget = null;
@@ -124,19 +154,26 @@ export class KeyboardInputController {
   }
 
   private recompute(): void {
-    const next = directionFromKeys({
-      up: this.pressed.has('up'),
-      down: this.pressed.has('down'),
-      left: this.pressed.has('left'),
-      right: this.pressed.has('right'),
-    });
+    let up = false;
+    let down = false;
+    let left = false;
+    let right = false;
+    for (const code of this.pressedCodes) {
+      const axis = KEY_TO_AXIS[code];
+      if (axis === 'up') up = true;
+      else if (axis === 'down') down = true;
+      else if (axis === 'left') left = true;
+      else if (axis === 'right') right = true;
+    }
+    const next = directionFromKeys({ up, down, left, right });
     const changed = next.directionX !== this.direction.directionX || next.directionY !== this.direction.directionY;
     this.direction = next;
     if (changed) this.onChange?.();
   }
 
   private clearAll(): void {
-    this.pressed.clear();
+    if (this.pressedCodes.size === 0 && this.direction.directionX === 0 && this.direction.directionY === 0) return;
+    this.pressedCodes.clear();
     this.recompute();
   }
 }

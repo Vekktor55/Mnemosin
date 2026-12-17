@@ -56,16 +56,36 @@ export interface ClientCollisionWorld {
 
 interface CollisionSegment {
   readonly id: string;
+  readonly index: number;
   readonly ax: number;
   readonly ay: number;
   readonly bx: number;
   readonly by: number;
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly sx: number;
+  readonly sy: number;
+  readonly length: number;
+  readonly lengthSq: number;
+  readonly tx: number;
+  readonly ty: number;
+  readonly nx: number;
+  readonly ny: number;
 }
 
 interface CollisionWorldInternal {
   readonly bounds: ClientCollisionWorld['bounds'];
   readonly walkableCells: ReadonlySet<string>;
   readonly segments: readonly CollisionSegment[];
+  readonly gridMinX: number;
+  readonly gridMinY: number;
+  readonly gridWidth: number;
+  readonly gridHeight: number;
+  readonly cellBuckets: readonly (readonly CollisionSegment[] | undefined)[];
+  readonly visitStamps: Int32Array;
+  visitCounter: number;
 }
 
 interface CollisionHit {
@@ -90,8 +110,15 @@ function orderedCells(a: ClientCell, b: ClientCell): readonly [ClientCell, Clien
   return compareCells(a, b) <= 0 ? [a, b] : [b, a];
 }
 
+interface RawSegment {
+  readonly ax: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly by: number;
+}
+
 /** Общая граница двух соседних клеток — НЕ отрезок между их центрами. */
-function boundaryBetween(a: ClientCell, b: ClientCell): Omit<CollisionSegment, 'id'> {
+function boundaryBetween(a: ClientCell, b: ClientCell): RawSegment {
   if (a.gx === b.gx && Math.abs(a.gy - b.gy) === 1) {
     const y = Math.max(a.gy, b.gy);
     return { ax: a.gx, ay: y, bx: a.gx + 1, by: y };
@@ -110,17 +137,17 @@ function resolvePortalState(portal: ClientCollisionWorld['portals'][number]): Po
   throw new Error(`Client collision: door «${portal.portalId}» не имеет initialState`);
 }
 
-/** Точный порт серверной compileHotWorldGeometry. */
+/** Точный порт серверной compileHotWorldGeometry + пространственная сетка для быстрого broadphase. */
 function compileCollisionWorld(world: ClientCollisionWorld): CollisionWorldInternal {
   const { bounds } = world;
   const walkableCells = new Set(world.cells.filter((cell) => cell.walkable).map((cell) => cellKey(cell.gx, cell.gy)));
-  const segments = new Map<string, CollisionSegment>();
+  const rawSegments = new Map<string, { readonly id: string } & RawSegment>();
 
-  const addSegment = (segment: Omit<CollisionSegment, 'id'>): void => {
+  const addSegment = (segment: RawSegment): void => {
     const forward = `${segment.ax},${segment.ay}`;
     const backward = `${segment.bx},${segment.by}`;
     const id = forward < backward ? `${forward}|${backward}` : `${backward}|${forward}`;
-    segments.set(id, { id, ...segment });
+    rawSegments.set(id, { id, ...segment });
   };
   const addCellBoundary = (gx: number, gy: number): void => {
     addSegment({ ax: gx, ay: gy, bx: gx + 1, by: gy });
@@ -170,10 +197,75 @@ function compileCollisionWorld(world: ClientCollisionWorld): CollisionWorldInter
     }
   }
 
+  const sortedRaw = [...rawSegments.values()].sort((a, b) => a.id.localeCompare(b.id));
+  const compiledSegments: CollisionSegment[] = new Array(sortedRaw.length);
+  for (let i = 0; i < sortedRaw.length; i += 1) {
+    const s = sortedRaw[i]!;
+    const sx = s.bx - s.ax;
+    const sy = s.by - s.ay;
+    const lengthSq = sx * sx + sy * sy;
+    const length = Math.sqrt(lengthSq);
+    const tx = length > 0 ? sx / length : 0;
+    const ty = length > 0 ? sy / length : 0;
+    compiledSegments[i] = {
+      id: s.id,
+      index: i,
+      ax: s.ax,
+      ay: s.ay,
+      bx: s.bx,
+      by: s.by,
+      minX: Math.min(s.ax, s.bx),
+      minY: Math.min(s.ay, s.by),
+      maxX: Math.max(s.ax, s.bx),
+      maxY: Math.max(s.ay, s.by),
+      sx,
+      sy,
+      length,
+      lengthSq,
+      tx,
+      ty,
+      nx: -ty,
+      ny: tx,
+    };
+  }
+
+  const gridMinX = bounds.minGx - 1;
+  const gridMinY = bounds.minGy - 1;
+  const gridWidth = Math.max(1, bounds.maxGx - bounds.minGx + 3);
+  const gridHeight = Math.max(1, bounds.maxGy - bounds.minGy + 3);
+  const buckets: (CollisionSegment[] | undefined)[] = new Array(gridWidth * gridHeight);
+
+  for (let i = 0; i < compiledSegments.length; i += 1) {
+    const seg = compiledSegments[i]!;
+    const cMinX = Math.max(0, Math.min(gridWidth - 1, Math.floor(seg.minX) - gridMinX));
+    const cMaxX = Math.max(0, Math.min(gridWidth - 1, Math.floor(seg.maxX) - gridMinX));
+    const cMinY = Math.max(0, Math.min(gridHeight - 1, Math.floor(seg.minY) - gridMinY));
+    const cMaxY = Math.max(0, Math.min(gridHeight - 1, Math.floor(seg.maxY) - gridMinY));
+    for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+      const rowOffset = cy * gridWidth;
+      for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+        const idx = rowOffset + cx;
+        let list = buckets[idx];
+        if (list === undefined) {
+          list = [];
+          buckets[idx] = list;
+        }
+        list.push(seg);
+      }
+    }
+  }
+
   return {
     bounds: { ...bounds },
     walkableCells,
-    segments: [...segments.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    segments: compiledSegments,
+    gridMinX,
+    gridMinY,
+    gridWidth,
+    gridHeight,
+    cellBuckets: buckets,
+    visitStamps: new Int32Array(compiledSegments.length),
+    visitCounter: 0,
   };
 }
 
@@ -185,16 +277,13 @@ function internalFor(world: ClientCollisionWorld): CollisionWorldInternal {
   return compiled;
 }
 
-function distanceSquaredToSegment(position: WorldPosition, segment: CollisionSegment): number {
-  const sx = segment.bx - segment.ax;
-  const sy = segment.by - segment.ay;
-  const lengthSquared = sx * sx + sy * sy;
+function distanceSquaredToSegment(px: number, py: number, segment: CollisionSegment): number {
   const projection =
-    lengthSquared === 0
+    segment.lengthSq === 0
       ? 0
-      : Math.max(0, Math.min(1, ((position.x - segment.ax) * sx + (position.y - segment.ay) * sy) / lengthSquared));
-  const dx = position.x - (segment.ax + sx * projection);
-  const dy = position.y - (segment.ay + sy * projection);
+      : Math.max(0, Math.min(1, ((px - segment.ax) * segment.sx + (py - segment.ay) * segment.sy) / segment.lengthSq));
+  const dx = px - (segment.ax + segment.sx * projection);
+  const dy = py - (segment.ay + segment.sy * projection);
   return dx * dx + dy * dy;
 }
 
@@ -225,104 +314,138 @@ function isCirclePositionFree(
   }
   const allowedDistance = Math.max(0, radius - epsilon);
   const allowedSquared = allowedDistance * allowedDistance;
-  return geometry.segments.every((segment) => distanceSquaredToSegment(position, segment) >= allowedSquared);
+  const px = position.x;
+  const py = position.y;
+  const pad = radius + epsilon;
+  const cMinX = Math.max(0, Math.min(geometry.gridWidth - 1, Math.floor(px - pad) - geometry.gridMinX));
+  const cMaxX = Math.max(0, Math.min(geometry.gridWidth - 1, Math.floor(px + pad) - geometry.gridMinX));
+  const cMinY = Math.max(0, Math.min(geometry.gridHeight - 1, Math.floor(py - pad) - geometry.gridMinY));
+  const cMaxY = Math.max(0, Math.min(geometry.gridHeight - 1, Math.floor(py + pad) - geometry.gridMinY));
+
+  const stamp = nextVisitStamp(geometry);
+  const stamps = geometry.visitStamps;
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * geometry.gridWidth;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      const bucket = geometry.cellBuckets[rowOffset + cx];
+      if (bucket === undefined) continue;
+      for (let i = 0; i < bucket.length; i += 1) {
+        const segment = bucket[i]!;
+        if (stamps[segment.index] === stamp) continue;
+        stamps[segment.index] = stamp;
+        if (distanceSquaredToSegment(px, py, segment) < allowedSquared) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function nextVisitStamp(geometry: CollisionWorldInternal): number {
+  let next = geometry.visitCounter + 1;
+  if (next >= 0x7fffffff) {
+    geometry.visitStamps.fill(0);
+    next = 1;
+  }
+  geometry.visitCounter = next;
+  return next;
 }
 
 function dot(a: WorldPosition, b: WorldPosition): number {
   return a.x * b.x + a.y * b.y;
 }
 
-function normalise(x: number, y: number, fallback: WorldPosition): WorldPosition {
-  const length = Math.hypot(x, y);
-  return length === 0 ? fallback : { x: x / length, y: y / length };
-}
-
-function closestPoint(position: WorldPosition, segment: CollisionSegment): WorldPosition {
-  const sx = segment.bx - segment.ax;
-  const sy = segment.by - segment.ay;
-  const lengthSquared = sx * sx + sy * sy;
-  const projection =
-    lengthSquared === 0
-      ? 0
-      : Math.max(0, Math.min(1, ((position.x - segment.ax) * sx + (position.y - segment.ay) * sy) / lengthSquared));
-  return { x: segment.ax + sx * projection, y: segment.ay + sy * projection };
-}
-
-/** Ray versus capsule: две стороны отрезка и два круглых endpoint (косяки). */
+/** Ray versus capsule: две стороны отрезка и два круглых endpoint (косяки), без лишних аллокаций. */
 function sweepCircleAgainstSegment(
-  position: WorldPosition,
-  displacement: WorldPosition,
+  px: number,
+  py: number,
+  dx: number,
+  dy: number,
+  dispSq: number,
+  oppX: number,
+  oppY: number,
   radius: number,
+  radiusSquared: number,
+  penetrationSquared: number,
   epsilon: number,
   segment: CollisionSegment,
 ): CollisionHit | null {
-  const sx = segment.bx - segment.ax;
-  const sy = segment.by - segment.ay;
-  const segmentLength = Math.hypot(sx, sy);
-  if (segmentLength === 0) return null;
+  if (segment.length === 0) return null;
 
-  const closest = closestPoint(position, segment);
-  const startDx = position.x - closest.x;
-  const startDy = position.y - closest.y;
+  const proj =
+    segment.lengthSq === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((px - segment.ax) * segment.sx + (py - segment.ay) * segment.sy) / segment.lengthSq));
+  const startDx = px - (segment.ax + segment.sx * proj);
+  const startDy = py - (segment.ay + segment.sy * proj);
   const startDistanceSquared = startDx * startDx + startDy * startDy;
-  const radiusSquared = radius * radius;
-  const oppositeMotion = normalise(-displacement.x, -displacement.y, { x: 1, y: 0 });
-  const startNormal = normalise(startDx, startDy, oppositeMotion);
-  const penetrationDistance = Math.max(0, radius - epsilon);
 
-  if (startDistanceSquared < penetrationDistance * penetrationDistance) {
-    return { time: 0, normal: startNormal };
+  if (startDistanceSquared < penetrationSquared || startDistanceSquared <= radiusSquared + epsilon) {
+    const startLen = Math.hypot(startDx, startDy);
+    const snx = startLen === 0 ? oppX : startDx / startLen;
+    const sny = startLen === 0 ? oppY : startDy / startLen;
+    if (startDistanceSquared < penetrationSquared) {
+      return { time: 0, normal: { x: snx, y: sny } };
+    }
+    if (dx * snx + dy * sny < 0) {
+      return { time: 0, normal: { x: snx, y: sny } };
+    }
   }
-  if (startDistanceSquared <= radiusSquared + epsilon && dot(displacement, startNormal) < 0) {
-    return { time: 0, normal: startNormal };
-  }
 
-  let earliest: CollisionHit | null = null;
-  const consider = (time: number, normal: WorldPosition): void => {
-    if (time < 0 || time > 1 || dot(displacement, normal) >= 0) return;
-    if (earliest === null || time < earliest.time) earliest = { time, normal };
-  };
+  let bestTime = 2;
+  let bestNx = 0;
+  let bestNy = 0;
 
-  const tangent = { x: sx / segmentLength, y: sy / segmentLength };
-  const normal = { x: -tangent.y, y: tangent.x };
-  const relative = { x: position.x - segment.ax, y: position.y - segment.ay };
-  const signedDistance = dot(relative, normal);
-  const along = dot(relative, tangent);
-  const normalSpeed = dot(displacement, normal);
-  const tangentSpeed = dot(displacement, tangent);
+  const relX = px - segment.ax;
+  const relY = py - segment.ay;
+  const signedDistance = relX * segment.nx + relY * segment.ny;
+  const along = relX * segment.tx + relY * segment.ty;
+  const normalSpeed = dx * segment.nx + dy * segment.ny;
+  const tangentSpeed = dx * segment.tx + dy * segment.ty;
 
   if (normalSpeed !== 0) {
-    for (const side of [-1, 1] as const) {
-      if (side * normalSpeed >= 0) continue;
-      const time = (side * radius - signedDistance) / normalSpeed;
+    const side = normalSpeed > 0 ? -1 : 1;
+    const time = (side * radius - signedDistance) / normalSpeed;
+    if (time >= 0 && time <= 1 && time < bestTime) {
       const projected = along + time * tangentSpeed;
-      if (projected >= 0 && projected <= segmentLength) {
-        consider(time, { x: normal.x * side, y: normal.y * side });
+      if (projected >= 0 && projected <= segment.length) {
+        const nx = segment.nx * side;
+        const ny = segment.ny * side;
+        if (dx * nx + dy * ny < 0) {
+          bestTime = time;
+          bestNx = nx;
+          bestNy = ny;
+        }
       }
     }
   }
 
-  const displacementSquared = dot(displacement, displacement);
-  if (displacementSquared > 0) {
-    for (const endpoint of [
-      { x: segment.ax, y: segment.ay },
-      { x: segment.bx, y: segment.by },
-    ]) {
-      const relativeX = position.x - endpoint.x;
-      const relativeY = position.y - endpoint.y;
-      const b = relativeX * displacement.x + relativeY * displacement.y;
+  if (dispSq > 0) {
+    for (let ep = 0; ep < 2; ep += 1) {
+      const ex = ep === 0 ? segment.ax : segment.bx;
+      const ey = ep === 0 ? segment.ay : segment.by;
+      const relativeX = px - ex;
+      const relativeY = py - ey;
+      const b = relativeX * dx + relativeY * dy;
       const c = relativeX * relativeX + relativeY * relativeY - radiusSquared;
-      const discriminant = b * b - displacementSquared * c;
+      const discriminant = b * b - dispSq * c;
       if (discriminant < -epsilon) continue;
       const root = Math.sqrt(Math.max(0, discriminant));
-      const time = c > 0 ? c / (-b + root) : (-b - root) / displacementSquared;
-      const hitX = position.x + displacement.x * time - endpoint.x;
-      const hitY = position.y + displacement.y * time - endpoint.y;
-      consider(time, normalise(hitX, hitY, oppositeMotion));
+      const time = c > 0 ? c / (-b + root) : (-b - root) / dispSq;
+      if (time < 0 || time > 1 || time >= bestTime) continue;
+      const hitX = px + dx * time - ex;
+      const hitY = py + dy * time - ey;
+      const hitLen = Math.hypot(hitX, hitY);
+      const nx = hitLen === 0 ? oppX : hitX / hitLen;
+      const ny = hitLen === 0 ? oppY : hitY / hitLen;
+      if (dx * nx + dy * ny < 0) {
+        bestTime = time;
+        bestNx = nx;
+        bestNy = ny;
+      }
     }
   }
 
-  return earliest;
+  return bestTime <= 1 ? { time: bestTime, normal: { x: bestNx, y: bestNy } } : null;
 }
 
 function earliestCollision(
@@ -332,10 +455,76 @@ function earliestCollision(
   epsilon: number,
   geometry: CollisionWorldInternal,
 ): CollisionHit | null {
+  const px = position.x;
+  const py = position.y;
+  const dx = displacement.x;
+  const dy = displacement.y;
+  const dispSq = dx * dx + dy * dy;
+  const dispLen = Math.sqrt(dispSq);
+  const oppX = dispLen === 0 ? 1 : -dx / dispLen;
+  const oppY = dispLen === 0 ? 0 : -dy / dispLen;
+  const radiusSquared = radius * radius;
+  const penetrationDistance = Math.max(0, radius - epsilon);
+  const penetrationSquared = penetrationDistance * penetrationDistance;
+
+  const pad = radius + epsilon;
+  const sweepMinX = Math.min(px, px + dx) - pad;
+  const sweepMaxX = Math.max(px, px + dx) + pad;
+  const sweepMinY = Math.min(py, py + dy) - pad;
+  const sweepMaxY = Math.max(py, py + dy) + pad;
+
+  const cMinX = Math.max(0, Math.min(geometry.gridWidth - 1, Math.floor(sweepMinX) - geometry.gridMinX));
+  const cMaxX = Math.max(0, Math.min(geometry.gridWidth - 1, Math.floor(sweepMaxX) - geometry.gridMinX));
+  const cMinY = Math.max(0, Math.min(geometry.gridHeight - 1, Math.floor(sweepMinY) - geometry.gridMinY));
+  const cMaxY = Math.max(0, Math.min(geometry.gridHeight - 1, Math.floor(sweepMaxY) - geometry.gridMinY));
+
+  const stamp = nextVisitStamp(geometry);
+  const stamps = geometry.visitStamps;
   let earliest: CollisionHit | null = null;
-  for (const segment of geometry.segments) {
-    const hit = sweepCircleAgainstSegment(position, displacement, radius, epsilon, segment);
-    if (hit !== null && (earliest === null || hit.time < earliest.time)) earliest = hit;
+  let earliestIndex = Number.MAX_SAFE_INTEGER;
+
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * geometry.gridWidth;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      const bucket = geometry.cellBuckets[rowOffset + cx];
+      if (bucket === undefined) continue;
+      for (let i = 0; i < bucket.length; i += 1) {
+        const segment = bucket[i]!;
+        if (stamps[segment.index] === stamp) continue;
+        stamps[segment.index] = stamp;
+        if (
+          segment.maxX < sweepMinX ||
+          segment.minX > sweepMaxX ||
+          segment.maxY < sweepMinY ||
+          segment.minY > sweepMaxY
+        ) {
+          continue;
+        }
+        const hit = sweepCircleAgainstSegment(
+          px,
+          py,
+          dx,
+          dy,
+          dispSq,
+          oppX,
+          oppY,
+          radius,
+          radiusSquared,
+          penetrationSquared,
+          epsilon,
+          segment,
+        );
+        if (
+          hit !== null &&
+          (earliest === null ||
+            hit.time < earliest.time ||
+            (hit.time === earliest.time && segment.index < earliestIndex))
+        ) {
+          earliest = hit;
+          earliestIndex = segment.index;
+        }
+      }
+    }
   }
   return earliest;
 }

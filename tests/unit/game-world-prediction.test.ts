@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ClientPrediction, normalizeDirection, directionFromKeys } from '@mnemosin/client';
+import { ClientPrediction, KeyboardInputController, normalizeDirection, directionFromKeys } from '@mnemosin/client';
 
 const config = {
   speedCellsPerSecond: 2,
@@ -127,5 +127,85 @@ describe('ClientPrediction (NETWORK_PROTOCOL.md §8.2–8.3)', () => {
     expect(snap.pendingCount).toBe(0);
     expect(snap.predicted).toEqual({ x: 3.5, y: 0.5 });
     expect(snap.authoritative).toEqual({ x: 3.5, y: 0.5 });
+  });
+
+  it('renderPosition плавно интерполирует позицию между фиксированными шагами 20 Гц', () => {
+    const prediction = new ClientPrediction(start, config);
+    prediction.onInput({ directionX: 1, directionY: 0 });
+    prediction.advance(0.05);
+    expect(prediction.renderPosition().x).toBeCloseTo(0.5, 10);
+    // Половина следующего шага: дискретный predicted ещё на первом шаге, а renderPosition — посередине.
+    prediction.advance(0.025);
+    expect(prediction.snapshot().predicted.x).toBeCloseTo(0.5 + FIRST_TICK_STEP, 10);
+    expect(prediction.renderPosition().x).toBeCloseTo(0.5 + FIRST_TICK_STEP * 0.5, 10);
+  });
+
+  it('reconcile() в середине тика не вызывает резкого скачка renderPosition и плавно сглаживается', () => {
+    const prediction = new ClientPrediction(start, config);
+    const seq = prediction.onInput({ directionX: 1, directionY: 0 });
+    prediction.advance(0.075);
+    const beforeAck = prediction.renderPosition().x;
+    // Серверный ACK пришёл со сдвигом на +0.12 клетки в середине кадрового тика.
+    prediction.reconcile({
+      lastProcessedInputSequence: seq,
+      authoritativePosition: { x: prediction.snapshot().predicted.x + 0.12, y: start.y },
+      authoritativeVelocity: prediction.snapshot().velocity,
+    });
+    // Сразу после ACK визуальная позиция не телепортируется.
+    expect(prediction.renderPosition().x).toBeCloseTo(beforeAck, 6);
+    // Через ~80 мс визуальная поправка заметно затухает в сторону новой позиции.
+    const targetAfterAck = prediction.snapshot().predicted.x;
+    prediction.setLocalDirection({ directionX: 0, directionY: 0 });
+    prediction.advance(0.08);
+    expect(Math.abs(prediction.renderPosition().x - targetAfterAck)).toBeLessThan(0.12);
+  });
+});
+
+describe('KeyboardInputController: защита от залипания клавиш', () => {
+  function makeController() {
+    const listeners = new Map<string, Set<(event?: unknown) => void>>();
+    const add = (type: string, fn: (event?: unknown) => void): void => {
+      let set = listeners.get(type);
+      if (set === undefined) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    };
+    const remove = (type: string, fn: (event?: unknown) => void): void => {
+      listeners.get(type)?.delete(fn);
+    };
+    const emit = (type: string, event?: unknown): void => {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    };
+    const target = { addEventListener: add, removeEventListener: remove };
+    const controller = new KeyboardInputController();
+    controller.attach(target, target, target);
+    return { controller, emit };
+  }
+
+  it('сбрасывает движение при нажатии системного модификатора (Alt/Ctrl/Meta) и contextmenu', () => {
+    const { controller, emit } = makeController();
+    emit('keydown', { code: 'KeyW' });
+    expect(controller.current()).toEqual({ directionX: 0, directionY: -1 });
+
+    // Симуляция Alt+Shift (смена раскладки на Windows) — keyup для KeyW не приходит.
+    emit('keydown', { code: 'ShiftLeft', altKey: true });
+    expect(controller.current()).toEqual({ directionX: 0, directionY: 0 });
+
+    emit('keydown', { code: 'KeyD' });
+    expect(controller.current()).toEqual({ directionX: 1, directionY: 0 });
+    emit('contextmenu');
+    expect(controller.current()).toEqual({ directionX: 0, directionY: 0 });
+  });
+
+  it('отслеживает KeyW и ArrowUp независимо (отпускание одной не гасит другую)', () => {
+    const { controller, emit } = makeController();
+    emit('keydown', { code: 'KeyW' });
+    emit('keydown', { code: 'ArrowUp' });
+    emit('keyup', { code: 'KeyW' });
+    expect(controller.current()).toEqual({ directionX: 0, directionY: -1 });
+    emit('keyup', { code: 'ArrowUp' });
+    expect(controller.current()).toEqual({ directionX: 0, directionY: 0 });
   });
 });

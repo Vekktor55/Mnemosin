@@ -34,3 +34,27 @@ export const gameStore = writable<GameHudState>(EMPTY_GAME_HUD);
 export function setGameHud(patch: Partial<GameHudState>): void {
   gameStore.update((state) => Object.freeze({ ...state, ...patch }));
 }
+
+/**
+ * Координаты локального игрока, отделённые от 4 Hz телеметрии (`fps`/`frameTimeMs`).
+ * Обновляется только при реальном смещении > 0.05 клетки, чтобы HUD не пересчитывался в покое.
+ */
+export interface PlayerPositionState {
+  readonly ownX: number;
+  readonly ownY: number;
+}
+
+const POSITION_EPSILON = 0.05;
+let lastPublishedX = 0;
+let lastPublishedY = 0;
+
+export const playerPositionStore = writable<PlayerPositionState>(Object.freeze({ ownX: 0, ownY: 0 }));
+
+export function setPlayerPosition(ownX: number, ownY: number, force = false): void {
+  if (!force && Math.abs(ownX - lastPublishedX) < POSITION_EPSILON && Math.abs(ownY - lastPublishedY) < POSITION_EPSILON) {
+    return;
+  }
+  lastPublishedX = ownX;
+  lastPublishedY = ownY;
+  playerPositionStore.set(Object.freeze({ ownX, ownY }));
+}

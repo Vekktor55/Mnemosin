@@ -38,6 +38,20 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: fileURLToPath(new URL('./index.html', import.meta.url)),
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/pixi.js') || id.includes('node_modules/@pixi/')) {
+            return 'vendor-pixi';
+          }
+          if (id.includes('node_modules/zod')) {
+            return 'vendor-zod';
+          }
+          if (id.includes('node_modules/svelte')) {
+            return 'vendor-svelte';
+          }
+          return undefined;
+        },
+      },
     },
   },
 });

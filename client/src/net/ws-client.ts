@@ -34,6 +34,7 @@ import { backoffDelayMs, DEFAULT_HEARTBEAT_LIMITS, DEFAULT_RECONNECT_LIMITS } fr
 import type { HeartbeatLimits, ReconnectLimits } from './backoff.js';
 import { newMessageId } from '../lib/ids.js';
 import { oneWayDelayMs, shouldDrop, type NetworkProfile } from '../game-world/net/profile.js';
+import type { WsWorkerCommand, WsWorkerEvent } from './ws-worker.js';
 
 export type ConnectionStatus = 'IDLE' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'FAILED' | 'CLOSED';
 
@@ -71,6 +72,8 @@ export interface WSClientOptions {
   readonly networkProfile?: NetworkProfile | null;
   /** Инжектируемый rng для детерминированных тестов impairment. */
   readonly rng?: () => number;
+  /** Выносить WebSocket + JSON/Zod-парсинг в отдельный Web Worker (по умолчанию true в браузере без impairment). */
+  readonly useWorker?: boolean;
 }
 
 export interface ConnectionInfo {
@@ -123,9 +126,12 @@ export class WSClient {
   private readonly onClose: WSClientOptions['onClose'] | null;
   private readonly networkProfile: NetworkProfile | null;
   private readonly rng: () => number;
+  private preferWorker: boolean;
 
   private readonly handlers = new Map<WsServerMessageType, Set<ServerHandler>>();
   private socket: WebSocket | null = null;
+  private worker: Worker | null = null;
+  private transportOpen = false;
   private snapshot: ConnectionSnapshot = IDLE_SNAPSHOT;
 
   private connectionInfo: ConnectionInfo | null = null;
@@ -152,6 +158,7 @@ export class WSClient {
     this.heartbeatLimits = { ...DEFAULT_HEARTBEAT_LIMITS, ...options.heartbeat };
     this.networkProfile = options.networkProfile ?? null;
     this.rng = options.rng ?? Math.random;
+    this.preferWorker = options.useWorker ?? (typeof Worker !== 'undefined' && this.networkProfile === null);
     this.snapshot = { ...IDLE_SNAPSHOT, maxAttempts: this.limits.maxAttempts };
   }
 
@@ -176,6 +183,7 @@ export class WSClient {
     this.stopHeartbeat();
     this.ready = false;
     this.teardownSocket();
+    this.terminateWorker();
     this.setStatus({ ...this.snapshot, status: 'CLOSED', nextRetryAt: null });
   }
 
@@ -234,8 +242,7 @@ export class WSClient {
    * Возвращает false, если сокет ещё не открыт.
    */
   sendClientReady(): boolean {
-    const socket = this.socket;
-    if (socket === null || socket.readyState !== WebSocket.OPEN) return false;
+    if (!this.isTransportOpen()) return false;
     if (this.clientReadySent) return true;
     this.clientReadySent = true;
     this.send('connection:client-ready', {});
@@ -264,8 +271,79 @@ export class WSClient {
 
   // ----------------------------------------------------------------- socket
 
+  private isTransportOpen(): boolean {
+    if (this.worker !== null) return this.transportOpen;
+    return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  }
+
   private openSocket(): void {
     this.teardownSocket();
+    if (this.preferWorker && this.openWorkerSocket()) {
+      return;
+    }
+    this.openDirectSocket();
+  }
+
+  /** Открывает WebSocket + JSON/Zod-парсер в отдельном Web Worker (с fallback на main thread). */
+  private openWorkerSocket(): boolean {
+    try {
+      if (this.worker === null) {
+        const worker = new Worker(new URL('./ws-worker.ts', import.meta.url), { type: 'module' });
+        worker.onmessage = (event: MessageEvent<WsWorkerEvent>) => {
+          this.handleWorkerEvent(event.data);
+        };
+        worker.onerror = (event: ErrorEvent) => {
+          console.warn('ws-client: ошибка Web Worker, переключение на прямой WebSocket:', event.message);
+          this.preferWorker = false;
+          this.terminateWorker();
+          if (!this.manualClose) this.openDirectSocket();
+        };
+        this.worker = worker;
+      }
+      this.transportOpen = false;
+      this.lastAliveAt = Date.now();
+      const command: WsWorkerCommand = {
+        kind: 'connect',
+        url: this.url,
+        subprotocol: wsSubprotocol(this.token),
+      };
+      this.worker.postMessage(command);
+      return true;
+    } catch {
+      this.preferWorker = false;
+      this.terminateWorker();
+      return false;
+    }
+  }
+
+  private handleWorkerEvent(event: WsWorkerEvent): void {
+    switch (event.kind) {
+      case 'open':
+        this.transportOpen = true;
+        this.lastAliveAt = Date.now();
+        break;
+      case 'ws-message':
+        this.lastAliveAt = Date.now();
+        this.dispatch(event.message);
+        break;
+      case 'v1-message':
+        this.lastAliveAt = Date.now();
+        this.onV1Message?.(event.message);
+        break;
+      case 'warn':
+        this.lastAliveAt = Date.now();
+        console.warn(event.reason);
+        break;
+      case 'close':
+        this.handleClose({ code: event.code, reason: event.reason });
+        break;
+      case 'connect-error':
+        this.handleFailure(event.message);
+        break;
+    }
+  }
+
+  private openDirectSocket(): void {
     let socket: WebSocket;
     try {
       socket = new WebSocket(this.url, [wsSubprotocol(this.token)]);
@@ -274,9 +352,11 @@ export class WSClient {
       return;
     }
     this.socket = socket;
+    this.transportOpen = false;
     this.lastAliveAt = Date.now();
 
     socket.onopen = () => {
+      this.transportOpen = true;
       this.lastAliveAt = Date.now();
     };
     socket.onmessage = (event: MessageEvent) => {
@@ -292,7 +372,16 @@ export class WSClient {
     };
   }
 
-  private teardownSocket(): void {
+  private teardownSocket(code = 1000, reason = 'client teardown'): void {
+    this.transportOpen = false;
+    if (this.worker !== null) {
+      const command: WsWorkerCommand = { kind: 'close', code, reason };
+      try {
+        this.worker.postMessage(command);
+      } catch {
+        /* воркер уже остановлен */
+      }
+    }
     const socket = this.socket;
     this.socket = null;
     if (socket === null) return;
@@ -302,16 +391,30 @@ export class WSClient {
     socket.onclose = null;
     try {
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.close(1000, 'client teardown');
+        socket.close(code, reason);
       }
     } catch {
       /* сокет уже мёртв */
     }
   }
 
+  private terminateWorker(): void {
+    this.transportOpen = false;
+    const worker = this.worker;
+    this.worker = null;
+    if (worker === null) return;
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.terminate();
+  }
+
   private rawSend(envelope: WsClientEnvelope | V1ClientEnvelope): void {
-    const socket = this.socket;
-    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    if (!this.isTransportOpen()) return;
+    if (this.worker !== null) {
+      const command: WsWorkerCommand = { kind: 'send', envelope };
+      this.worker.postMessage(command);
+      return;
+    }
     // Искусственная деградация — движение (scene:input) и RTT-проба (ping);
     // handshake/control сообщения не дропаются, чтобы welcome/keyframe/ready
     // оставались детерминированными.
@@ -466,12 +569,17 @@ export class WSClient {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
-      const socket = this.socket;
-      if (!this.connectionInfo || socket === null || socket.readyState !== WebSocket.OPEN) return;
+      if (!this.connectionInfo || !this.isTransportOpen()) return;
       if (Date.now() - this.lastAliveAt > this.heartbeatLimits.idleTimeoutMs) {
         console.warn('ws-client: heartbeat-таймаут — принудительный реконнект');
         try {
-          socket.close(4000, 'heartbeat timeout');
+          if (this.worker !== null) {
+            // Воркер снимает onclose при teardownSocket, поэтому инициируем handleClose явно.
+            this.teardownSocket(4000, 'heartbeat timeout');
+            this.handleClose({ code: 4000, reason: 'heartbeat timeout' });
+          } else {
+            this.socket?.close(4000, 'heartbeat timeout');
+          }
         } catch {
           this.handleFailure('heartbeat timeout');
         }
@@ -497,8 +605,9 @@ export class WSClient {
 
   // --------------------------------------------------------------- reconnect
 
-  private handleClose(event: CloseEvent): void {
+  private handleClose(event: { readonly code: number; readonly reason: string }): void {
     this.ready = false;
+    this.transportOpen = false;
     this.stopHeartbeat();
     this.socket = null;
     this.onClose?.(event.code);
@@ -522,6 +631,7 @@ export class WSClient {
 
   private handleFailure(reason: string): void {
     this.ready = false;
+    this.transportOpen = false;
     this.stopHeartbeat();
     this.socket = null;
     if (this.manualClose) return;

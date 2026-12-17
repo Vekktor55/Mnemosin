@@ -24,21 +24,21 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
     expect(manifest.grid).toEqual({ cellsX: 32, cellsY: 30, tileWidth: 64, tileDepth: 40 });
   });
 
-  it('содержит геометрию этажа: 960 клеток, 127 рёбер, 19 дверей', () => {
+  it('содержит геометрию этажа: 960 клеток, 125 рёбер, 21 дверь (включая 06↔07 и 2-кл. шлюз)', () => {
     const manifest = parseFloorManifest(manifestText);
     expect(manifest.cells).toHaveLength(960);
-    expect(manifest.edges).toHaveLength(127);
-    expect(manifest.portals).toHaveLength(19);
+    expect(manifest.edges).toHaveLength(125);
+    expect(manifest.portals).toHaveLength(21);
     expect(
       manifest.portals.every(
         (portal) => portal.kind === 'door' || portal.kind === 'passage' || portal.kind === 'airlock',
       ),
     ).toBe(true);
     // Одна дверь шлюза помечена содержательным видом из Blender-экспорта.
-    expect(manifest.portals.filter((portal) => portal.kind === 'airlock')).toHaveLength(1);
+    expect(manifest.portals.filter((portal) => portal.kind === 'airlock')).toHaveLength(2);
   });
 
-  it('содержит 4 зоны, 6 точек спавна в Холле и 9 якорей приборов v1 (включая генератор)', () => {
+  it('содержит 4 зоны, 6 точек спавна в Холле, 13 якорей и 5 задач (все 4 примитива)', () => {
     const manifest = parseFloorManifest(manifestText);
     expect(manifest.zones).toHaveLength(4);
     expect(manifest.spawnPoints).toHaveLength(6);
@@ -49,7 +49,12 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
       expect(spawn.cell.gy).toBeGreaterThanOrEqual(3);
       expect(spawn.cell.gy).toBeLessThanOrEqual(4);
     }
-    expect(manifest.anchors).toHaveLength(9);
+    expect(manifest.anchors).toHaveLength(13);
+    const generator = manifest.anchors.find((anchor) => anchor.anchorId === 'generator_main');
+    expect(generator?.cell).toEqual({ gx: 16, gy: 28 });
+    expect(manifest.tasks).toHaveLength(5);
+    const primitives = new Set(manifest.tasks.map((task) => task.primitive));
+    expect(primitives).toEqual(new Set(['read', 'keypad', 'pickup_insert', 'hold']));
     const kinds = manifest.anchors.map((anchor) => anchor.kind);
     expect(kinds).toContain('info_terminal');
     expect(kinds).toContain('trash_bin');
@@ -137,8 +142,8 @@ describe('адаптер FloorManifest → SpatialWorldPack', () => {
     const pack = floorManifestToSpatialWorldPack(manifest);
     const parsed = SpatialWorldPackSchema.parse(pack);
     expect(parsed.cells).toHaveLength(960);
-    expect(parsed.edges).toHaveLength(127);
-    expect(parsed.portals).toHaveLength(19);
+    expect(parsed.edges).toHaveLength(125);
+    expect(parsed.portals).toHaveLength(21);
   });
 
   it('переносит точки спавна в центры клеток (G2)', () => {
@@ -155,7 +160,7 @@ describe('адаптер FloorManifest → SpatialWorldPack', () => {
   it('синтезирует объект-дверь для каждого портала', () => {
     const manifest = parseFloorManifest(manifestText);
     const pack = floorManifestToSpatialWorldPack(manifest);
-    expect(pack.objects).toHaveLength(19);
+    expect(pack.objects).toHaveLength(21);
     for (const portal of pack.portals) {
       const object = pack.objects.find((candidate) => candidate.objectId === portal.stateObjectId);
       expect(object).toBeDefined();

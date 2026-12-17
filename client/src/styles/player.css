@@ -461,17 +461,13 @@
   flex-direction: column;
   min-height: 0;
   flex: 1;
-  background: var(--chat-veil);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(11, 13, 19, 0.9);
   border: 1px solid var(--mn-border-iron);
   border-radius: var(--mn-radius-md);
   box-shadow:
     0 10px 34px var(--mn-shadow-deep),
     inset 0 0 40px rgba(0, 0, 0, 0.35);
-  animation:
-    var(--mn-anim-fade-in),
-    breath 12s ease-in-out infinite;
+  animation: var(--mn-anim-fade-in);
   animation-fill-mode: forwards;
 }
 

@@ -1,0 +1,254 @@
+diff --git a/content/floors/floor-1/floor-1.manifest.json b/content/floors/floor-1/floor-1.manifest.json
+index 157a04f..9ff76ce 100644
+--- a/content/floors/floor-1/floor-1.manifest.json
++++ b/content/floors/floor-1/floor-1.manifest.json
+@@ -7109,18 +7109,6 @@
+       "blocksMovement": true,
+       "blocksVision": true
+     },
+-    {
+-      "from": {
+-        "gx": 14,
+-        "gy": 25
+-      },
+-      "to": {
+-        "gx": 14,
+-        "gy": 26
+-      },
+-      "blocksMovement": true,
+-      "blocksVision": true
+-    },
+     {
+       "from": {
+         "gx": 15,
+@@ -7217,18 +7205,6 @@
+       "blocksMovement": true,
+       "blocksVision": true
+     },
+-    {
+-      "from": {
+-        "gx": 24,
+-        "gy": 25
+-      },
+-      "to": {
+-        "gx": 24,
+-        "gy": 26
+-      },
+-      "blocksMovement": true,
+-      "blocksVision": true
+-    },
+     {
+       "from": {
+         "gx": 25,
+@@ -7587,6 +7563,36 @@
+         }
+       ],
+       "initialState": "closed"
++    },
++    {
++      "portalId": "door_06_07",
++      "kind": "door",
++      "cells": [
++        {
++          "gx": 14,
++          "gy": 25
++        },
++        {
++          "gx": 14,
++          "gy": 26
++        }
++      ],
++      "initialState": "open"
++    },
++    {
++      "portalId": "door_14_15_b",
++      "kind": "airlock",
++      "cells": [
++        {
++          "gx": 24,
++          "gy": 25
++        },
++        {
++          "gx": 24,
++          "gy": 26
++        }
++      ],
++      "initialState": "closed"
+     }
+   ],
+   "zones": [
+@@ -10659,13 +10665,106 @@
+     {
+       "anchorId": "generator_main",
+       "cell": {
+-        "gx": 20,
+-        "gy": 5
++        "gx": 16,
++        "gy": 28
+       },
+       "kind": "generator"
++    },
++    {
++      "anchorId": "task_waiting_code_notice",
++      "cell": {
++        "gx": 28,
++        "gy": 11
++      },
++      "kind": "task",
++      "label": "Объявление с кодом доступа (Зал ожидания)",
++      "taskId": "floor1_read_storage_code"
++    },
++    {
++      "anchorId": "task_storage_cabinet",
++      "cell": {
++        "gx": 8,
++        "gy": 22
++      },
++      "kind": "task",
++      "label": "Запираемый шкаф (Склад)",
++      "taskId": "floor1_unlock_storage_cabinet"
++    },
++    {
++      "anchorId": "task_server_diagnostics",
++      "cell": {
++        "gx": 19,
++        "gy": 27
++      },
++      "kind": "task",
++      "label": "Стойка диагностики (Серверная)",
++      "taskId": "floor1_hold_server_check"
++    },
++    {
++      "anchorId": "task_wc_male_note",
++      "cell": {
++        "gx": 2,
++        "gy": 15
++      },
++      "kind": "task",
++      "label": "Записка сотрудника (Туалет М)",
++      "taskId": "floor1_read_wc_note"
++    }
++  ],
++  "tasks": [
++    {
++      "taskId": "floor1_read_storage_code",
++      "title": "Прочитать код доступа от шкафа в зале ожидания",
++      "anchorId": "task_waiting_code_notice",
++      "proximityRadius": 1.5,
++      "primitive": "read",
++      "targetAnchorId": "task_waiting_code_notice",
++      "contentRef": "floor1/waiting_room_storage_code"
++    },
++    {
++      "taskId": "floor1_unlock_storage_cabinet",
++      "title": "Ввести код и открыть шкаф на складе",
++      "anchorId": "task_storage_cabinet",
++      "proximityRadius": 1.5,
++      "primitive": "keypad",
++      "targetAnchorId": "task_storage_cabinet",
++      "sequence": ["4", "8", "1", "5"]
++    },
++    {
++      "taskId": "floor1_deliver_diagnostic_cassette",
++      "title": "Доставить диагностическую кассету со склада в терминал охраны",
++      "anchorId": "task_storage_cabinet",
++      "proximityRadius": 1.5,
++      "availability": {
++        "requiresGeneratorPower": true
++      },
++      "primitive": "pickup_insert",
++      "sourceAnchorId": "task_storage_cabinet",
++      "targetAnchorId": "info_terminal_security",
++      "itemId": "diagnostic_cassette_f1",
++      "durationMs": 2500
++    },
++    {
++      "taskId": "floor1_hold_server_check",
++      "title": "Провести диагностику стойки в серверной",
++      "anchorId": "task_server_diagnostics",
++      "proximityRadius": 1.5,
++      "availability": {
++        "requiresGeneratorPower": true
++      },
++      "primitive": "hold",
++      "durationMs": 4000
++    },
++    {
++      "taskId": "floor1_read_wc_note",
++      "title": "Осмотреть забытую записку сотрудника",
++      "anchorId": "task_wc_male_note",
++      "proximityRadius": 1.5,
++      "primitive": "read",
++      "targetAnchorId": "task_wc_male_note",
++      "contentRef": "floor1/wc_male_staff_note"
+     }
+   ],
+-  "tasks": [],
+   "lights": [
+     {
+       "lightId": "light_reception_main",
+diff --git a/tests/unit/floor-1-manifest.test.ts b/tests/unit/floor-1-manifest.test.ts
+index 882af90..688c94f 100644
+--- a/tests/unit/floor-1-manifest.test.ts
++++ b/tests/unit/floor-1-manifest.test.ts
+@@ -24,21 +24,21 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
+     expect(manifest.grid).toEqual({ cellsX: 32, cellsY: 30, tileWidth: 64, tileDepth: 40 });
+   });
+ 
+-  it('содержит геометрию этажа: 960 клеток, 127 рёбер, 19 дверей', () => {
++  it('содержит геометрию этажа: 960 клеток, 125 рёбер, 21 дверь (включая 06↔07 и 2-кл. шлюз)', () => {
+     const manifest = parseFloorManifest(manifestText);
+     expect(manifest.cells).toHaveLength(960);
+-    expect(manifest.edges).toHaveLength(127);
+-    expect(manifest.portals).toHaveLength(19);
++    expect(manifest.edges).toHaveLength(125);
++    expect(manifest.portals).toHaveLength(21);
+     expect(
+       manifest.portals.every(
+         (portal) => portal.kind === 'door' || portal.kind === 'passage' || portal.kind === 'airlock',
+       ),
+     ).toBe(true);
+     // Одна дверь шлюза помечена содержательным видом из Blender-экспорта.
+-    expect(manifest.portals.filter((portal) => portal.kind === 'airlock')).toHaveLength(1);
++    expect(manifest.portals.filter((portal) => portal.kind === 'airlock')).toHaveLength(2);
+   });
+ 
+-  it('содержит 4 зоны, 6 точек спавна в Холле и 9 якорей приборов v1 (включая генератор)', () => {
++  it('содержит 4 зоны, 6 точек спавна в Холле, 13 якорей и 5 задач (все 4 примитива)', () => {
+     const manifest = parseFloorManifest(manifestText);
+     expect(manifest.zones).toHaveLength(4);
+     expect(manifest.spawnPoints).toHaveLength(6);
+@@ -49,7 +49,12 @@ describe('манифест 1-го этажа (Blender-экспорт)', () => {
+       expect(spawn.cell.gy).toBeGreaterThanOrEqual(3);
+       expect(spawn.cell.gy).toBeLessThanOrEqual(4);
+     }
+-    expect(manifest.anchors).toHaveLength(9);
++    expect(manifest.anchors).toHaveLength(13);
++    const generator = manifest.anchors.find((anchor) => anchor.anchorId === 'generator_main');
++    expect(generator?.cell).toEqual({ gx: 16, gy: 28 });
++    expect(manifest.tasks).toHaveLength(5);
++    const primitives = new Set(manifest.tasks.map((task) => task.primitive));
++    expect(primitives).toEqual(new Set(['read', 'keypad', 'pickup_insert', 'hold']));
+     const kinds = manifest.anchors.map((anchor) => anchor.kind);
+     expect(kinds).toContain('info_terminal');
+     expect(kinds).toContain('trash_bin');
+@@ -137,8 +142,8 @@ describe('адаптер FloorManifest → SpatialWorldPack', () => {
+     const pack = floorManifestToSpatialWorldPack(manifest);
+     const parsed = SpatialWorldPackSchema.parse(pack);
+     expect(parsed.cells).toHaveLength(960);
+-    expect(parsed.edges).toHaveLength(127);
+-    expect(parsed.portals).toHaveLength(19);
++    expect(parsed.edges).toHaveLength(125);
++    expect(parsed.portals).toHaveLength(21);
+   });
+ 
+   it('переносит точки спавна в центры клеток (G2)', () => {
+@@ -155,7 +160,7 @@ describe('адаптер FloorManifest → SpatialWorldPack', () => {
+   it('синтезирует объект-дверь для каждого портала', () => {
+     const manifest = parseFloorManifest(manifestText);
+     const pack = floorManifestToSpatialWorldPack(manifest);
+-    expect(pack.objects).toHaveLength(19);
++    expect(pack.objects).toHaveLength(21);
+     for (const portal of pack.portals) {
+       const object = pack.objects.find((candidate) => candidate.objectId === portal.stateObjectId);
+       expect(object).toBeDefined();

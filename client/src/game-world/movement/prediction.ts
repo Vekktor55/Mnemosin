@@ -60,13 +60,18 @@ export class ClientPrediction {
   private readonly accelerationSeconds: number;
   private readonly decelerationSeconds: number;
   private authoritative: WorldPosition;
+  private previousPredicted: WorldPosition;
   private predicted: WorldPosition;
   private velocity: WorldPosition = { x: 0, y: 0 };
   private direction: MovementInput = { directionX: 0, directionY: 0 };
   private readonly unacked: UnackedInput[] = [];
   private nextSequence = 1;
+  private lastReconciledSequence = 0;
   /** Остаток кадрового времени: шаги выполняются только целыми fixedDt. */
   private accumulator = 0;
+  /** Сглаженное визуальное смещение после reconcile(), гасится экспоненциально за ~80 мс. */
+  private visualOffsetX = 0;
+  private visualOffsetY = 0;
 
   constructor(start: WorldPosition, config: ClientPredictionConfig) {
     this.speed = config.speedCellsPerSecond;
@@ -75,6 +80,7 @@ export class ClientPrediction {
     this.accelerationSeconds = config.accelerationSeconds;
     this.decelerationSeconds = config.decelerationSeconds;
     this.authoritative = { x: start.x, y: start.y };
+    this.previousPredicted = { x: start.x, y: start.y };
     this.predicted = { x: start.x, y: start.y };
   }
 
@@ -91,19 +97,64 @@ export class ClientPrediction {
   }
 
   /**
+   * Обновляет локальное направление без постановки в сетевую очередь
+   * (например, остановка при временной неготовности WebSocket).
+   */
+  setLocalDirection(direction: MovementInput): void {
+    this.direction = { directionX: direction.directionX, directionY: direction.directionY };
+  }
+
+  /**
+   * Интерполированная позиция для рендера между шагами 20 Гц.
+   *
+   * Сама симуляция остаётся строго дискретной (`fixedDt`), а рендер плавно
+   * смешивает `previousPredicted → predicted` по остатку аккумулятора — это
+   * убирает «строб» 20 Гц на экранах 60/120/144 Гц без нарушения паритета с сервером.
+   */
+  private rawRenderPosition(): WorldPosition {
+    if (this.fixedDt <= 0) return { x: this.predicted.x, y: this.predicted.y };
+    const alpha = Math.min(1, Math.max(0, this.accumulator / this.fixedDt));
+    return {
+      x: this.previousPredicted.x + (this.predicted.x - this.previousPredicted.x) * alpha,
+      y: this.previousPredicted.y + (this.predicted.y - this.previousPredicted.y) * alpha,
+    };
+  }
+
+  renderPosition(): WorldPosition {
+    const raw = this.rawRenderPosition();
+    return {
+      x: raw.x + this.visualOffsetX,
+      y: raw.y + this.visualOffsetY,
+    };
+  }
+
+  /**
    * Плавная интеграция между серверными тиками: кадровое время копится в
    * аккумуляторе, пока не набирается целый фиксированный шаг — ровно тот же
    * шаг, который делает сервер (FIXED_DT). Используются клиентские коллизии
    * для скольжения вдоль стен и то же гашение скорости, что и на сервере.
    */
-  advance(frameDtSeconds: number): WorldPosition {
+  advance(frameDtSeconds: number, onFixedStep?: () => void): WorldPosition {
     if (frameDtSeconds <= 0) return this.predicted;
+    if (this.visualOffsetX !== 0 || this.visualOffsetY !== 0) {
+      const decay = Math.exp(-frameDtSeconds / 0.08);
+      this.visualOffsetX *= decay;
+      this.visualOffsetY *= decay;
+      if (Math.abs(this.visualOffsetX) < 1e-4) this.visualOffsetX = 0;
+      if (Math.abs(this.visualOffsetY) < 1e-4) this.visualOffsetY = 0;
+    }
     this.accumulator += frameDtSeconds;
     while (this.accumulator >= this.fixedDt) {
       this.accumulator -= this.fixedDt;
+      onFixedStep?.();
       this.step(this.fixedDt, this.direction);
     }
     return this.predicted;
+  }
+
+  /** Последний sequence, уже применённый в reconcile(). */
+  lastReconciledInputSequence(): number {
+    return this.lastReconciledSequence;
   }
 
   /** Один фиксированный шаг движения: инерция → перемещение → гашение о стену. */
@@ -130,6 +181,7 @@ export class ClientPrediction {
       this.playerRadius,
       getCollisionWorld(),
     );
+    this.previousPredicted = this.predicted;
     this.predicted = { x: result.x, y: result.y };
     this.velocity = dampVelocityAtNormal(drive, result.normal);
   }
@@ -140,6 +192,8 @@ export class ClientPrediction {
    * переиграть неподтверждённые поверх baseline через ту же физику, что advance.
    */
   reconcile(ack: PredictionReconcile): void {
+    if (ack.lastProcessedInputSequence < this.lastReconciledSequence) return;
+    this.lastReconciledSequence = ack.lastProcessedInputSequence;
     this.authoritative = {
       x: ack.authoritativePosition.x,
       y: ack.authoritativePosition.y,
@@ -154,9 +208,35 @@ export class ClientPrediction {
       this.unacked.shift();
     }
 
+    const oldRender = this.renderPosition();
+    const prevDeltaX = this.predicted.x - this.previousPredicted.x;
+    const prevDeltaY = this.predicted.y - this.previousPredicted.y;
     // Переигрываем неподтверждённые инпуты С коллизиями (resolveClientMovement),
     // чтобы reconciliation не двигал игрока сквозь стены
     this.recomputePredictedWithCollisions();
+    const jumpDist = Math.hypot(
+      this.predicted.x - (this.previousPredicted.x + prevDeltaX),
+      this.predicted.y - (this.previousPredicted.y + prevDeltaY),
+    );
+    this.previousPredicted =
+      jumpDist > 1
+        ? { x: this.predicted.x, y: this.predicted.y }
+        : { x: this.predicted.x - prevDeltaX, y: this.predicted.y - prevDeltaY };
+    if (jumpDist > 1) {
+      this.visualOffsetX = 0;
+      this.visualOffsetY = 0;
+    } else {
+      const newRender = this.rawRenderPosition();
+      const offsetX = oldRender.x - newRender.x;
+      const offsetY = oldRender.y - newRender.y;
+      if (Math.hypot(offsetX, offsetY) > 1) {
+        this.visualOffsetX = 0;
+        this.visualOffsetY = 0;
+      } else {
+        this.visualOffsetX = offsetX;
+        this.visualOffsetY = offsetY;
+      }
+    }
   }
 
   /**
@@ -198,10 +278,14 @@ export class ClientPrediction {
   /** Сброс при reconnect: старые inputs никогда не переигрываются. */
   reset(authoritative: WorldPosition): void {
     this.authoritative = { x: authoritative.x, y: authoritative.y };
+    this.previousPredicted = { x: authoritative.x, y: authoritative.y };
     this.predicted = { x: authoritative.x, y: authoritative.y };
     this.direction = { directionX: 0, directionY: 0 };
     this.velocity = { x: 0, y: 0 };
     this.accumulator = 0;
+    this.visualOffsetX = 0;
+    this.visualOffsetY = 0;
+    this.lastReconciledSequence = 0;
     this.unacked.length = 0;
   }
 

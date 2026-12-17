@@ -54,11 +54,29 @@ import {
   effectiveLightIntensity,
   isLightVisibleInViewport,
   partitionSceneLights,
-  screenRectToLocal,
   tintWithLight,
 } from '../lighting/scene-lighting.js';
 import { CLIENT_MOVEMENT_CONFIG } from '../movement/movement-config.js';
 import type { FloorOcclusionWall, SceneObject } from '@mnemosin/contracts';
+import { AtmosphereLayer, type VisibleAtmosphereLight } from './atmosphere-layer.js';
+import { AtmosphericParticles } from './atmospheric-particles.js';
+import {
+  CHAR_LIGHT_VERT,
+  ROOM_LIGHT_VERT,
+  createCharLightFragmentShader,
+  createRoomLightFragmentShader,
+  createStyleUniformGroup,
+  syncStyleUniformGroup,
+} from './lighting-shaders.js';
+import {
+  CLASSIC_STYLE_CONFIG,
+  RENDER_STYLE_PRESETS,
+  computeOcclusionWallTint,
+  nextStylePreset,
+  stylizeCharacterTint,
+  type RenderStyleConfig,
+  type RenderStylePresetId,
+} from './render-style-config.js';
 
 const DOOR_OPEN_COLOR = 0x3f9b5a;
 const DOOR_CLOSED_COLOR = 0x9b5a3f;
@@ -87,6 +105,10 @@ const SHOW_LIGHT_MARKERS = false;
 const MAX_LIGHTS = 24;
 /** Высота стен 1-го этажа, м (карта данных: G = Height Z / 2.40). */
 const FLOOR_1_WALL_HEIGHT_TILES = 2.4;
+/** Базовый рассеянный свет 1-го этажа приёмки: сохранённый, хорошо читаемый интерьер. */
+const DEFAULT_AMBIENT_RGB: readonly [number, number, number] = [0.34, 0.37, 0.43];
+/** Просадка ambient в аварийном режиме (blackout, клавиша B). */
+const BLACKOUT_AMBIENT_MULTIPLIER = 0.28;
 
 const DEFAULT_HERO_NORMAL_IMAGE = '/characters/hero-normal-sheet.png';
 const DEFAULT_HERO_AO_IMAGE = '/characters/hero-ao-sheet.png';
@@ -171,306 +193,8 @@ function createDefaultRoomLights(): SceneLight[] {
   ];
 }
 
-const CHAR_LIGHT_VERT = `
-  in vec2 aPosition;
-
-  out vec2 vTextureCoord;
-  out vec2 vLocalCoord;
-  out vec2 vScreenPos;
-  out float vTopY;
-  out float vSpriteH;
-
-  uniform vec4 uInputSize;
-  uniform vec4 uOutputFrame;
-  uniform vec4 uOutputTexture;
-
-  vec4 filterVertexPosition(void) {
-    vec2 position = aPosition * uOutputFrame.zw + uOutputFrame.xy;
-    position.x = position.x * (2.0 / uOutputTexture.x) - 1.0;
-    position.y = position.y * (2.0 * uOutputTexture.z / uOutputTexture.y) - uOutputTexture.z;
-    return vec4(position, 0.0, 1.0);
-  }
-
-  vec2 filterTextureCoord(void) {
-    return aPosition * (uOutputFrame.zw * uInputSize.zw);
-  }
-
-  void main(void) {
-    gl_Position = filterVertexPosition();
-    vTextureCoord = filterTextureCoord();
-    vLocalCoord = aPosition;
-    vScreenPos = aPosition * uOutputFrame.zw + uOutputFrame.xy;
-    vTopY = uOutputFrame.y;
-    vSpriteH = uOutputFrame.w;
-  }
-`;
-
-const CHAR_LIGHT_FRAG = `
-  precision highp float;
-
-  const int MAX_LIGHTS = ${MAX_LIGHTS};
-  const float LIGHT_WRAP = 0.45;      // мягкое огибание светом боковых граней (0 = жёсткий Ламберт)
-  const float RIM_STRENGTH = 0.55;    // контровой свет по силуэту, когда лампа сзади/сбоку
-  const float BOUNCE_STRENGTH = 0.18; // отражённый свет от освещённого пола рядом с лампой
-
-  in vec2 vTextureCoord;
-  in vec2 vLocalCoord;
-  in vec2 vScreenPos;
-  in float vTopY;
-  in float vSpriteH;
-
-  out vec4 finalColor;
-
-  uniform sampler2D uTexture;
-  uniform sampler2D uNormalMap;
-  uniform sampler2D uAoMap;
-
-  // Параметры конкретного спрайта персонажа
-  uniform vec4 uFrameUV;      // (u0, v0, uWidth, vHeight) активного кадра
-  uniform float uAnchorY;     // точка контакта ног с полом (0..1)
-  uniform float uLightGain;   // множитель отклика тёмной одежды на свет
-  uniform float uAoStrength;
-  uniform float uSpecStrength;
-
-  // Общие источники света сцены
-  uniform vec3 uProjScale;    // (tileWidth, tileDepth, elevationStep) * worldScale
-  uniform vec3 uAmbientColor;
-  uniform float uLightCount;
-  uniform vec4 uLightPosRad[MAX_LIGHTS];   // (screenX, floorScreenY, heightZPx, radiusTiles)
-  uniform vec4 uLightColorInt[MAX_LIGHTS]; // (r, g, b, intensity)
-
-  void main(void) {
-    vec4 albedoSample = texture(uTexture, vTextureCoord);
-    if (albedoSample.a <= 0.001) {
-      finalColor = vec4(0.0);
-      return;
-    }
-
-    vec3 albedo = albedoSample.rgb / albedoSample.a;
-    // Лёгкий подъём для совсем чёрной одежды, чтобы цветные лампы на ней читались
-    vec3 litAlbedo = max(albedo, vec3(0.05));
-
-    vec2 mapUV = uFrameUV.xy + vLocalCoord * uFrameUV.zw;
-    vec3 rawN = texture(uNormalMap, mapUV).rgb * 2.0 - 1.0;
-
-    // Оси Blender -> экран Mnemosin (+X вправо, +Y вниз/на камеру, +Z вверх)
-    vec3 nVec = vec3(-rawN.x, rawN.y, rawN.z);
-    vec3 N = length(nVec) > 0.0001 ? normalize(nVec) : vec3(0.0, 0.0, 1.0);
-
-    float ao = texture(uAoMap, mapUV).r;
-    float aoFactor = pow(clamp(ao, 0.0, 1.0), uAoStrength);
-
-    float footY = vTopY + vSpriteH * uAnchorY;
-    float pixelZ = max(0.0, (uAnchorY - vLocalCoord.y) * vSpriteH);
-    vec3 V = normalize(vec3(0.0, 0.78, 0.62));
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.0);
-
-    vec3 direct = vec3(0.0);
-    for (int i = 0; i < MAX_LIGHTS; i++) {
-      if (float(i) >= uLightCount) break;
-
-      vec4 posRad = uLightPosRad[i];
-      vec4 colInt = uLightColorInt[i];
-      if (colInt.a <= 0.0001 || posRad.w <= 0.0001) continue;
-
-      vec3 toLightWorld = vec3(
-        (posRad.x - vScreenPos.x) / uProjScale.x,
-        (posRad.y - footY) / uProjScale.y,
-        (posRad.z - pixelZ) / uProjScale.z
-      );
-
-      float dist = length(toLightWorld);
-      if (dist >= posRad.w) continue;
-
-      vec3 L = dist > 0.0001 ? (toLightWorld / dist) : vec3(0.0, 0.0, 1.0);
-      float atten = 1.0 - dist / posRad.w;
-      atten = atten * atten;
-
-      float ndotl = dot(N, L);
-
-      // 1. Wrap diffuse: свет мягко огибает боковые грани силуэта
-      float wrapDiff = clamp((ndotl + LIGHT_WRAP) / (1.0 + LIGHT_WRAP), 0.0, 1.0);
-      wrapDiff = wrapDiff * wrapDiff;
-
-      // 2. Блик Blinn-Phong на освещённой стороне
-      vec3 H = normalize(L + V);
-      float spec = pow(max(dot(N, H), 0.0), 18.0) * uSpecStrength * smoothstep(-0.05, 0.2, ndotl);
-
-      // 3. Контровой свет (rim light) по краю силуэта со стороны лампы
-      vec2 nXZ = N.xz;
-      vec2 lXZ = L.xz;
-      float sideAlign = (length(nXZ) > 0.001 && length(lXZ) > 0.001)
-        ? clamp(dot(normalize(nXZ), normalize(lXZ)) * 0.5 + 0.5, 0.0, 1.0)
-        : 0.5;
-      float rim = fresnel * sideAlign * RIM_STRENGTH;
-
-      // 4. Отражённый свет от пола вокруг персонажа
-      float bounce = BOUNCE_STRENGTH * aoFactor;
-
-      vec3 lightEnergy = colInt.rgb * (colInt.a * uLightGain * atten);
-      direct += lightEnergy * (
-        litAlbedo * (wrapDiff + bounce) +
-        vec3(spec + rim) * (0.25 + 0.75 * aoFactor)
-      );
-    }
-
-    vec3 lit = albedo * (uAmbientColor * aoFactor) + direct;
-    // Мягкая компрессия пересветов при наложении нескольких ламп
-    lit = lit / (vec3(1.0) + max(lit - vec3(0.85), vec3(0.0)) * 0.65);
-
-    finalColor = vec4(lit * albedoSample.a, albedoSample.a);
-  }
-`;
-const ROOM_LIGHT_VERT = `
-  in vec2 aPosition;
-
-  out vec2 vTextureCoord;
-  out vec2 vScreenPos;
-
-  uniform vec4 uInputSize;
-  uniform vec4 uOutputFrame;
-  uniform vec4 uOutputTexture;
-
-  vec4 filterVertexPosition(void) {
-    vec2 position = aPosition * uOutputFrame.zw + uOutputFrame.xy;
-    position.x = position.x * (2.0 / uOutputTexture.x) - 1.0;
-    position.y = position.y * (2.0 * uOutputTexture.z / uOutputTexture.y) - uOutputTexture.z;
-    return vec4(position, 0.0, 1.0);
-  }
-
-  vec2 filterTextureCoord(void) {
-    return aPosition * (uOutputFrame.zw * uInputSize.zw);
-  }
-
-  void main(void) {
-    gl_Position = filterVertexPosition();
-    vTextureCoord = filterTextureCoord();
-    vScreenPos = aPosition * uOutputFrame.zw + uOutputFrame.xy;
-  }
-`;
-
-const ROOM_LIGHT_FRAG = `
-  precision highp float;
-
-  const int MAX_LIGHTS = ${MAX_LIGHTS};
-
-  in vec2 vTextureCoord;
-  in vec2 vScreenPos;
-
-  out vec4 finalColor;
-
-  uniform sampler2D uTexture;
-  uniform sampler2D uNormalMap;
-  uniform sampler2D uDataMap;
-  uniform sampler2D uAlbedoMap;
-
-  // Параметры комнаты
-  uniform vec4 uRoomBounds;   // (left, top, width, height) комнаты на экране
-  uniform float uMaxHeightPx; // ROOM_MAX_HEIGHT_TILES * elevationStep * worldScaleY
-  uniform float uMirrorX;     // 1.0 при room.scale.x = -1
-  uniform float uLightGain;
-  uniform float uAoStrength;
-  uniform float uSpecStrength;
-  uniform float uOverlayMode; // 0.0 = полный проход / запекание статики, 1.0 = динамика поверх кэша статики
-
-  // Общие источники света сцены
-  uniform vec3 uProjScale;    // (tileWidth, tileDepth, elevationStep) * worldScale
-  uniform vec3 uAmbientColor;
-  uniform float uLightCount;
-  uniform vec4 uLightPosRad[MAX_LIGHTS];   // (screenX, floorScreenY, heightZPx, radiusTiles)
-  uniform vec4 uLightColorInt[MAX_LIGHTS]; // (r, g, b, intensity)
-
-  void main(void) {
-    vec4 inputSample = texture(uTexture, vTextureCoord);
-    if (inputSample.a <= 0.001) {
-      finalColor = vec4(0.0);
-      return;
-    }
-
-    vec2 localUV = clamp((vScreenPos - uRoomBounds.xy) / uRoomBounds.zw, 0.0, 1.0);
-    vec2 mapUV = vec2(mix(localUV.x, 1.0 - localUV.x, uMirrorX), localUV.y);
-
-    vec3 albedo;
-    vec3 baseLight;
-    if (uOverlayMode >= 0.5) {
-      vec4 rawAlbedo = texture(uAlbedoMap, mapUV);
-      albedo = rawAlbedo.a > 0.001 ? rawAlbedo.rgb / rawAlbedo.a : vec3(0.0);
-      vec3 staticCompressed = inputSample.rgb / inputSample.a;
-      // Точная обратная функция к мягкой компрессии пересветов, чтобы сложение
-      // динамического света с кэшем статики совпадало с полным проходом 1:1.
-      baseLight = mix(
-        staticCompressed,
-        (0.4475 * staticCompressed) / max(vec3(1.0) - 0.65 * staticCompressed, vec3(0.001)),
-        step(vec3(0.85), staticCompressed)
-      );
-    } else {
-      albedo = inputSample.rgb / inputSample.a;
-      baseLight = vec3(0.0);
-    }
-
-    vec3 rawN = texture(uNormalMap, mapUV).rgb * 2.0 - 1.0;
-    // Знак X зависит от зеркальности спрайта: uMirrorX = 0 — карта не зеркалится.
-    float nx = mix(rawN.x, -rawN.x, uMirrorX);
-    vec3 nVec = vec3(nx, rawN.y, rawN.z);
-    vec3 N = length(nVec) > 0.0001 ? normalize(nVec) : vec3(0.0, 0.0, 1.0);
-
-    vec2 data = texture(uDataMap, mapUV).rg;
-    float aoFactor = pow(clamp(data.r, 0.0, 1.0), uAoStrength);
-
-    float pixelZ = data.g * uMaxHeightPx;
-    float pixelFloorY = vScreenPos.y + pixelZ;
-    vec3 V = normalize(vec3(0.0, 0.78, 0.62));
-
-    vec3 direct = vec3(0.0);
-    // Обратный масштаб считается один раз, а не на каждую лампу.
-    vec3 invProjScale = 1.0 / uProjScale;
-    for (int i = 0; i < MAX_LIGHTS; i++) {
-      if (float(i) >= uLightCount) break;
-
-      vec4 posRad = uLightPosRad[i];
-      vec4 colInt = uLightColorInt[i];
-      if (colInt.a <= 0.0001 || posRad.w <= 0.0001) continue;
-
-      vec3 toLightWorld = vec3(
-        (posRad.x - vScreenPos.x) * invProjScale.x,
-        (posRad.y - pixelFloorY) * invProjScale.y,
-        (posRad.z - pixelZ) * invProjScale.z
-      );
-
-      // Ранний выход по квадрату расстояния: без sqrt и деления.
-      float distSq = dot(toLightWorld, toLightWorld);
-      float radSq = posRad.w * posRad.w;
-      if (distSq >= radSq) continue;
-
-      float dist = sqrt(distSq);
-      vec3 L = dist > 0.0001 ? (toLightWorld / dist) : vec3(0.0, 0.0, 1.0);
-      float atten = 1.0 - dist / posRad.w;
-      atten = atten * atten;
-
-      float diff = max(dot(N, L), 0.0);
-      float spec = 0.0;
-      // Блик считается только там, где есть диффузный свет.
-      if (diff > 0.0001) {
-        vec3 H = normalize(L + V);
-        float ndh = max(dot(N, H), 0.0);
-        // ndh^16 четырьмя умножениями вместо pow().
-        float s2 = ndh * ndh;
-        float s4 = s2 * s2;
-        float s8 = s4 * s4;
-        float s16 = s8 * s8;
-        spec = s16 * uSpecStrength * smoothstep(0.0, 0.15, diff);
-      }
-
-      direct += colInt.rgb * (colInt.a * uLightGain * atten)
-        * (albedo * diff + vec3(spec) * (0.25 + 0.75 * aoFactor));
-    }
-
-    vec3 lit = (uOverlayMode >= 0.5 ? baseLight : albedo * (uAmbientColor * aoFactor)) + direct;
-    lit = lit / (vec3(1.0) + max(lit - vec3(0.85), vec3(0.0)) * 0.65);
-
-    finalColor = vec4(lit * inputSample.a, inputSample.a);
-  }
-`;
+const CHAR_LIGHT_FRAG = createCharLightFragmentShader(MAX_LIGHTS);
+const ROOM_LIGHT_FRAG = createRoomLightFragmentShader(MAX_LIGHTS);
 
 interface PlayerSprite {
   readonly sprite: Sprite;
@@ -485,6 +209,10 @@ interface PlayerSprite {
   own: boolean;
   lightFilter: Filter | null;
   charUniforms: UniformGroup | null;
+  lastShadowX: number;
+  lastShadowY: number;
+  lastShadowStyleId: RenderStyleConfig['id'] | '';
+  lastShadowZIndex: number;
 }
 
 /** Готовый к отрисовке клип спрайт-листа: нарезка кадров + якоря ног. */
@@ -535,10 +263,31 @@ export class PixiRenderer {
   private lightEnabled = USE_DYNAMIC_LIGHT;
   private showLightMarkers = SHOW_LIGHT_MARKERS;
   private blackoutMode = false;
-  private ambientColor: [number, number, number] = [0.12, 0.14, 0.2];
+  private ambientColor: [number, number, number] = [
+    DEFAULT_AMBIENT_RGB[0],
+    DEFAULT_AMBIENT_RGB[1],
+    DEFAULT_AMBIENT_RGB[2],
+  ];
+  /** Переиспользуемый буфер ambient с учётом blackoutMode (ноль аллокаций в кадре). */
+  private readonly effectiveAmbient: [number, number, number] = [
+    DEFAULT_AMBIENT_RGB[0],
+    DEFAULT_AMBIENT_RGB[1],
+    DEFAULT_AMBIENT_RGB[2],
+  ];
   private lights: SceneLight[] = createDefaultRoomLights();
   private staticLights: SceneLight[] = [];
   private dynamicLights: SceneLight[] = [];
+  /** Кэш tint южных стен: пересчитываются все стены только при смене света/стиля, иначе — лишь комнаты с мерцающими лампами. */
+  private wallTintsDirty = true;
+  private readonly dynamicWallRoomIds = new Set<string>();
+  /** Переиспользуемая структура проверки видимости ламп (ноль аллокаций в кадре). */
+  private readonly visLightCheck = {
+    light: { radius: 0, z: 0 },
+    screenX: 0,
+    screenY: 0,
+    viewport: { x: 0, y: 0, width: 0, height: 0 },
+    projection: { tileWidth: 0, tileDepth: 0, elevationStep: 0, scaleX: 1, scaleY: 1 },
+  };
   private sceneLightUniforms: UniformGroup | null = null;
   /** Отдельный UniformGroup для шейдера пола (запекание статики + динамические лампы). */
   private floorLightUniforms: UniformGroup | null = null;
@@ -546,29 +295,55 @@ export class PixiRenderer {
   private readonly lightMarkerNodes: Graphics[] = [];
   private onKeyDown: ((e: KeyboardEvent) => void) | null = null;
 
+  // Стиль Hi-Bit pixel-art, атмосферные лучи/ореолы и пулированные частицы
+  private styleEnabled = true;
+  private stylePresetId: RenderStylePresetId = 'atmospheric';
+  private styleUniforms: UniformGroup | null = null;
+  private roomStyleTexWidth = 1;
+  private roomStyleTexHeight = 1;
+  private atmosphereLayer: AtmosphereLayer | null = null;
+  private atmosphericParticles: AtmosphericParticles | null = null;
+  private readonly visibleAtmosphereLights: VisibleAtmosphereLight[] = Array.from({ length: MAX_LIGHTS }, () => ({
+    worldX: 0,
+    floorWorldY: 0,
+    heightPx: 0,
+    radiusPxX: 0,
+    radiusPxY: 0,
+    r: 1,
+    g: 1,
+    b: 1,
+    intensity: 0,
+    baseIntensity: 1,
+    isFlickering: false,
+    seed: 0,
+  }));
+  private visibleAtmosphereLightsCount = 0;
+
   // Общие атласы Normal + AO для персонажей
   private charNormalSource: Texture['source'] | null = null;
   private charAoSource: Texture['source'] | null = null;
 
   // Фильтр комнаты и кэш статического освещения этажа
+  private static assetsWorkerInitialized = false;
   private roomSprite: Sprite | null = null;
   private roomLightFilter: Filter | null = null;
   private roomUniforms: UniformGroup | null = null;
   private floorAlbedoTexture: Texture | null = null;
   private staticLitTexture: RenderTexture | null = null;
+  /** Локальный overlay-спрайт для мерцающих ламп (FBO только по AABB лампы вместо всего экрана). */
+  private dynamicLightOverlaySprite: Sprite | null = null;
   private staticLightDirty = false;
   private dynamicLightsVisibleCount = 0;
-  /** Область фильтра: видимая часть экрана в локальных координатах спрайта. */
+  /** Область фильтра: видимая часть экрана или локальный AABB динамических ламп. */
   private readonly backgroundFilterArea = new Rectangle(0, 0, 1, 1);
+  private readonly dynamicLightFilterArea = new Rectangle(0, 0, 1, 1);
   private readonly roomFilterArea = new Rectangle(0, 0, 1, 1);
   /** Область фильтра по всей текстуре (режим «без ограничения», клавиша F). */
   private readonly fullFilterArea = new Rectangle(0, 0, 1, 1);
   /**
-   * Ограничение области фильтра видимой частью экрана.
+   * Ограничение области фильтра видимой частью экрана (и AABB динамических ламп).
    *
-   * Переключается клавишей F: замеры показали, что выигрыш зависит от GPU
-   * (в software-рендере ограничение области упирается в апскейл FBO), поэтому
-   * режим можно сравнить на своей машине без пересборки.
+   * Переключается клавишей F: можно сравнить локальный патч и полнотекстурный проход.
    */
   private filterAreaEnabled = true;
   /** Счётчик кадров для периодического обновления диагностики. */
@@ -579,17 +354,30 @@ export class PixiRenderer {
   }
 
   async init(parent: HTMLElement): Promise<void> {
+    // Фоновое декодирование PNG-карт этажа в Web Worker'ах (ImageBitmap) — без фризов main thread.
+    if (!PixiRenderer.assetsWorkerInitialized) {
+      PixiRenderer.assetsWorkerInitialized = true;
+      try {
+        await Assets.init({ preferences: { preferWorkers: true } });
+      } catch {
+        /* Assets уже инициализирован или среда без Worker — работаем в штатном режиме */
+      }
+    }
     const app = new Application();
     await app.init({
       antialias: false,
+      autoStart: false,
       background: 0x0a0a10,
       powerPreference: 'high-performance',
       resizeTo: parent,
-      roundPixels: true,
+      roundPixels: false,
     });
     this.app = app;
     this.world = new Container();
     this.world.sortableChildren = true;
+    // Игровой мир не обрабатывает DOM/pointer-события — отключаем обход EventSystem на каждый mousemove.
+    this.world.eventMode = 'none';
+    this.world.interactiveChildren = false;
     app.stage.addChild(this.world);
     parent.appendChild(app.canvas);
 
@@ -624,6 +412,9 @@ export class PixiRenderer {
     this.floorVisuals = visuals;
     // Комнаты и лампы этажа нужны для динамических теней силуэта.
     this.shadowModel = visuals?.shadowModel ?? { rooms: [], lights: [] };
+    this.rebuildDynamicWallRoomIds();
+    this.wallTintsDirty = true;
+    this.invalidatePlayerShadowCaches();
     if (this.app !== null && this.world !== null) {
       await this.applyFloorVisuals();
     }
@@ -638,6 +429,8 @@ export class PixiRenderer {
     this.lights = lights.slice(0, MAX_LIGHTS);
     this.syncLightPartitions();
     this.staticLightDirty = true;
+    this.wallTintsDirty = true;
+    this.invalidatePlayerShadowCaches();
     this.rebuildLightMarkers();
   }
 
@@ -645,6 +438,7 @@ export class PixiRenderer {
   setAmbient(rgb: readonly [number, number, number]): void {
     this.ambientColor = [rgb[0], rgb[1], rgb[2]];
     this.staticLightDirty = true;
+    this.wallTintsDirty = true;
   }
 
   setSceneObjects(objects: readonly SceneObject[]): void {
@@ -700,7 +494,7 @@ export class PixiRenderer {
 
     if (this.sheet === null) {
       // Спрайт-лист не загрузился — примитивный прямоугольник вместо персонажа.
-      entry.sprite.filters = null;
+      if (Array.isArray(entry.sprite.filters) && entry.sprite.filters.length > 0) entry.sprite.filters = null;
       entry.sprite.texture = Texture.WHITE;
       entry.sprite.width = PLAYER_SIZE * 0.5 * tileWidth;
       entry.sprite.height = PLAYER_BODY_HEIGHT_FRACTION * tileDepth;
@@ -710,27 +504,37 @@ export class PixiRenderer {
       this.ensurePlayerLightFilter(entry);
       entry.sprite.scale.set(1, 1); // сброс масштаба fallback-прямоугольника
       entry.sprite.tint = own ? PLAYER_OWN_TINT : PLAYER_REMOTE_TINT;
-      entry.sprite.filters = this.lightEnabled && entry.lightFilter !== null ? [entry.lightFilter] : null;
+      const wantFilter = this.lightEnabled && entry.lightFilter !== null;
+      const hasFilter = Array.isArray(entry.sprite.filters) && entry.sprite.filters.length > 0;
+      if (wantFilter && !hasFilter) {
+        entry.sprite.filters = [entry.lightFilter!];
+      } else if (!wantFilter && hasFilter) {
+        entry.sprite.filters = null;
+      }
     }
 
-    const screen = this.projection.worldToScreen(position);
-    entry.sprite.position.set(...this.toPositionArgs(screen));
+    const { originX, originY } = this.projection.config;
+    const sx = originX + position.x * tileWidth;
+    const sy = originY + position.y * tileDepth;
+    const snap = this.getActiveStyle().pixelSnap;
+    entry.sprite.position.set(snap ? Math.round(sx) : sx, snap ? Math.round(sy) : sy);
     // zIndex = worldY * 100 для корректной Y-сортировки с южными стенами
     entry.sprite.zIndex = Math.round(position.y * 100);
   }
 
   /** Создаёт спрайт персонажа и тени силуэта. */
   private createPlayerEntry(position: WorldPoint, own: boolean): PlayerSprite {
+    const style = this.getActiveStyle();
     const sprite = new Sprite();
-    sprite.roundPixels = true;
+    sprite.roundPixels = style.pixelSnap;
     this.world?.addChild(sprite);
 
     const shadowSprites: Sprite[] = [];
     for (let index = 0; index < CHARACTER_VISUAL_CONFIG.maxShadowSprites; index += 1) {
       const shadow = new Sprite();
-      shadow.roundPixels = true;
+      shadow.roundPixels = style.pixelSnap;
       shadow.visible = false;
-      shadow.tint = 0x000000; // силуэт: та же текстура кадра, но чёрная
+      shadow.tint = style.characterShadowColor;
       this.world?.addChild(shadow);
       shadowSprites.push(shadow);
     }
@@ -745,6 +549,10 @@ export class PixiRenderer {
       own,
       lightFilter: null,
       charUniforms: null,
+      lastShadowX: Number.NaN,
+      lastShadowY: Number.NaN,
+      lastShadowStyleId: '',
+      lastShadowZIndex: Number.NaN,
     };
   }
 
@@ -774,6 +582,7 @@ export class PixiRenderer {
     const entry = this.players.get(participantId);
     if (entry === undefined) return;
     entry.sprite.filters = null;
+    entry.lightFilter?.destroy();
     entry.lightFilter = null;
     entry.charUniforms = null;
     for (const shadow of entry.shadowSprites) shadow.destroy();
@@ -784,6 +593,7 @@ export class PixiRenderer {
   clearPlayers(): void {
     for (const entry of this.players.values()) {
       entry.sprite.filters = null;
+      entry.lightFilter?.destroy();
       entry.lightFilter = null;
       entry.charUniforms = null;
       for (const shadow of entry.shadowSprites) shadow.destroy();
@@ -795,7 +605,13 @@ export class PixiRenderer {
   centerOn(position: WorldPoint, viewport: { width: number; height: number }): void {
     if (this.world === null) return;
     const screen = this.projection.worldToScreen(position);
-    this.world.position.set(viewport.width / 2 - screen.x, viewport.height / 2 - screen.y);
+    const rawX = viewport.width / 2 - screen.x;
+    const rawY = viewport.height / 2 - screen.y;
+    if (this.getActiveStyle().pixelSnap) {
+      this.world.position.set(Math.round(rawX), Math.round(rawY));
+    } else {
+      this.world.position.set(rawX, rawY);
+    }
   }
 
   render(): void {
@@ -804,13 +620,18 @@ export class PixiRenderer {
     const dt = this.lastRenderAt === 0 ? 0 : Math.min((now - this.lastRenderAt) / 1000, 0.1);
     this.lastRenderAt = now;
     this.elapsedSec += dt;
+    const activeStyle = this.getActiveStyle();
+    const ambMul = this.blackoutMode ? BLACKOUT_AMBIENT_MULTIPLIER : 1.0;
+    this.effectiveAmbient[0] = this.ambientColor[0] * ambMul;
+    this.effectiveAmbient[1] = this.ambientColor[1] * ambMul;
+    this.effectiveAmbient[2] = this.ambientColor[2] * ambMul;
 
     if (this.sheet !== null) {
       for (const entry of this.players.values()) {
         const frame = entry.animator.update(dt * 1000, entry.velocity);
         this.applyAnimationFrame(entry, frame);
-        this.updatePlayerShadows(entry);
-        this.updatePlayerLight(entry);
+        this.updatePlayerShadows(entry, activeStyle);
+        this.updatePlayerLight(entry, activeStyle);
       }
     }
 
@@ -818,6 +639,24 @@ export class PixiRenderer {
       this.bakeStaticFloorLighting();
     }
     this.updateSceneLightsUniforms();
+    this.collectVisibleAtmosphereLights();
+    this.atmosphereLayer?.update(
+      this.visibleAtmosphereLights,
+      this.visibleAtmosphereLightsCount,
+      this.lightEnabled,
+      activeStyle,
+      this.app.screen.width,
+      this.app.screen.height,
+      this.elapsedSec,
+    );
+    this.atmosphericParticles?.update(
+      dt,
+      this.visibleAtmosphereLights,
+      this.visibleAtmosphereLightsCount,
+      this.lightEnabled,
+      activeStyle,
+      this.elapsedSec,
+    );
     const needsFloorFilterBounds =
       this.roomSprite !== null ||
       (this.staticLitTexture === null && this.backgroundSprite !== null) ||
@@ -828,8 +667,9 @@ export class PixiRenderer {
     }
     this.debugFrameCounter += 1;
     if (this.debugFrameCounter % 30 === 0) this.updateDebugInfo();
-    // Прозрачность южных стен: шаг по реальному dt кадра (не по частоте WS).
+    // Прозрачность южных стен и цветовая согласованность с освещением этажа.
     this.updateOcclusion(dt * 1000);
+    this.updateOcclusionWallTints(activeStyle);
     this.app.renderer.render(this.app.stage);
   }
 
@@ -847,6 +687,10 @@ export class PixiRenderer {
     this.backgroundSprite?.destroy();
     this.backgroundSprite = null;
     this.ownPlayerPosition = null;
+    this.atmosphereLayer?.destroy();
+    this.atmosphereLayer = null;
+    this.atmosphericParticles?.destroy();
+    this.atmosphericParticles = null;
     this.lightMarkersContainer?.destroy({ children: true });
     this.lightMarkersContainer = null;
     this.lightMarkerNodes.length = 0;
@@ -856,6 +700,7 @@ export class PixiRenderer {
     this.roomSprite = null;
     this.sceneLightUniforms = null;
     this.floorLightUniforms = null;
+    this.styleUniforms = null;
     this.clips.clear();
     this.sheet = null;
     this.shadowModel = { rooms: [], lights: [] };
@@ -894,14 +739,32 @@ export class PixiRenderer {
     }
   }
 
-  /** Тени силуэта от ламп комнаты игрока (без тяжёлых фильтров). */
-  private updatePlayerShadows(entry: PlayerSprite): void {
+  /** Тени силуэта от ламп комнаты игрока (без тяжёлых фильтров, с кэшем при покое). */
+  private updatePlayerShadows(entry: PlayerSprite, style: RenderStyleConfig): void {
+    const px = entry.last.x;
+    const py = entry.last.y;
+    const zIndex = entry.sprite.zIndex;
+    if (
+      px === entry.lastShadowX &&
+      py === entry.lastShadowY &&
+      style.id === entry.lastShadowStyleId &&
+      zIndex === entry.lastShadowZIndex
+    ) {
+      return;
+    }
+    entry.lastShadowX = px;
+    entry.lastShadowY = py;
+    entry.lastShadowStyleId = style.id;
+    entry.lastShadowZIndex = zIndex;
+
     const casts = computeShadowCasts({
       player: entry.last,
       lights: this.shadowModel.lights,
       rooms: this.shadowModel.rooms,
       config: CHARACTER_VISUAL_CONFIG,
     });
+    const snap = style.pixelSnap;
+    const { originX, originY, tileWidth, tileDepth } = this.projection.config;
     for (let index = 0; index < entry.shadowSprites.length; index += 1) {
       const sprite = entry.shadowSprites[index];
       const cast = casts[index];
@@ -911,35 +774,47 @@ export class PixiRenderer {
         continue;
       }
       sprite.visible = true;
+      sprite.tint = style.characterShadowColor;
       sprite.alpha = cast.alpha;
       sprite.skew.x = cast.skewXRadians;
       sprite.scale.set(1, cast.scaleY);
-      const screen = this.projection.worldToScreen({
-        x: entry.last.x + cast.offsetX,
-        y: entry.last.y + cast.offsetY,
-      });
-      sprite.position.set(...this.toPositionArgs(screen));
-      sprite.zIndex = entry.sprite.zIndex - 0.5 - index * 0.01;
+      const sx = originX + (px + cast.offsetX) * tileWidth;
+      const sy = originY + (py + cast.offsetY) * tileDepth;
+      sprite.position.set(snap ? Math.round(sx) : sx, snap ? Math.round(sy) : sy);
+      sprite.zIndex = zIndex - 0.5 - index * 0.01;
+    }
+  }
+
+  private invalidatePlayerShadowCaches(): void {
+    for (const entry of this.players.values()) {
+      entry.lastShadowX = Number.NaN;
     }
   }
 
   /**
    * Отклик персонажа на освещение комнаты: множитель цвета (tint).
    *
-   * Покадровый свет по normal/AO недоступен (атласы устарели — старая сетка
-   * кадров), поэтому отклик считается по лампам комнаты: сумма вклада + ambient.
-   * Свет соседней комнаты не учитывается — комнаты изолированы зонами.
+   * Когда покадровый свет по normal/AO активен, оттенок и hue-shift считает
+   * `CHAR_LIGHT_FRAG`; в fallback-режиме tint согласуется с палитрой стиля.
    */
-  private updatePlayerLight(entry: PlayerSprite): void {
+  private updatePlayerLight(entry: PlayerSprite, style: RenderStyleConfig): void {
+    const baseTint = entry.own ? PLAYER_OWN_TINT : PLAYER_REMOTE_TINT;
+    if (!this.lightEnabled || (this.hasCharacterLighting() && entry.lightFilter !== null)) {
+      entry.sprite.tint = baseTint;
+      return;
+    }
     const response = computeCharacterLightResponse({
       player: entry.last,
       lights: this.shadowModel.lights,
       rooms: this.shadowModel.rooms,
-      ambient: this.ambientColor,
+      ambient: this.effectiveAmbient,
       config: CHARACTER_VISUAL_CONFIG,
       timeSec: this.elapsedSec,
     });
-    entry.sprite.tint = tintWithLight(entry.own ? PLAYER_OWN_TINT : PLAYER_REMOTE_TINT, response.color);
+    entry.sprite.tint =
+      style.id === 'classic'
+        ? tintWithLight(baseTint, response.color)
+        : stylizeCharacterTint(baseTint, response.color, style);
   }
 
   private createLightUniformGroup(): UniformGroup {
@@ -974,6 +849,11 @@ export class PixiRenderer {
   }
 
   private disposeStaticLitTexture(): void {
+    if (this.dynamicLightOverlaySprite !== null) {
+      this.dynamicLightOverlaySprite.filters = null;
+      this.dynamicLightOverlaySprite.destroy();
+      this.dynamicLightOverlaySprite = null;
+    }
     this.staticLitTexture?.destroy(true);
     this.staticLitTexture = null;
     this.floorAlbedoTexture = null;
@@ -981,18 +861,171 @@ export class PixiRenderer {
     this.dynamicLightsVisibleCount = 0;
   }
 
-  /** Создаёт общий UniformGroup сценических источников света и контейнер маркеров. */
+  private getActiveStyle(): RenderStyleConfig {
+    if (!this.styleEnabled) return CLASSIC_STYLE_CONFIG;
+    if (this.blackoutMode) return RENDER_STYLE_PRESETS.blackout;
+    return RENDER_STYLE_PRESETS[this.stylePresetId];
+  }
+
+  /** Применяет смену стиля/пресета: обновляет uniform-ы, pixel-snap и перепекает статику. */
+  private onStyleChanged(): void {
+    const style = this.getActiveStyle();
+    if (this.styleUniforms !== null) {
+      syncStyleUniformGroup(this.styleUniforms, style, this.roomStyleTexWidth, this.roomStyleTexHeight);
+    }
+    this.applyPixelSnapState(style.pixelSnap);
+    this.staticLightDirty = true;
+    this.wallTintsDirty = true;
+    this.updateDebugInfo();
+  }
+
+  private applyPixelSnapState(pixelSnap: boolean): void {
+    if (this.backgroundSprite !== null) this.backgroundSprite.roundPixels = pixelSnap;
+    if (this.dynamicLightOverlaySprite !== null) this.dynamicLightOverlaySprite.roundPixels = pixelSnap;
+    if (this.roomSprite !== null) this.roomSprite.roundPixels = pixelSnap;
+    for (const entry of this.players.values()) {
+      entry.sprite.roundPixels = pixelSnap;
+      for (const shadow of entry.shadowSprites) shadow.roundPixels = pixelSnap;
+    }
+    for (const entry of this.occlusionSprites.values()) {
+      entry.sprite.roundPixels = pixelSnap;
+    }
+  }
+
+  /** Создаёт общий UniformGroup сценических источников света, слои атмосферы и контейнер маркеров. */
   private initSceneLighting(): void {
     this.sceneLightUniforms = this.createLightUniformGroup();
     this.floorLightUniforms = this.createLightUniformGroup();
+    this.styleUniforms = createStyleUniformGroup(this.getActiveStyle(), this.roomStyleTexWidth, this.roomStyleTexHeight);
     this.syncLightPartitions();
 
     if (this.world !== null) {
+      const atmosphere = new AtmosphereLayer(MAX_LIGHTS);
+      this.world.addChild(atmosphere.worldContainer);
+      this.app?.stage.addChild(atmosphere.vignetteSprite);
+      this.atmosphereLayer = atmosphere;
+
+      const particles = new AtmosphericParticles();
+      this.world.addChild(particles.container);
+      this.atmosphericParticles = particles;
+
       const container = new Container();
       container.zIndex = 5000;
       container.visible = this.showLightMarkers && this.lightEnabled;
       this.world.addChild(container);
       this.lightMarkersContainer = container;
+    }
+  }
+
+  /** Собирает видимые активные лампы в переиспользуемый буфер для лучей, bloom и частиц (ноль аллокаций). */
+  private collectVisibleAtmosphereLights(): void {
+    const world = this.world;
+    if (world === null || !this.lightEnabled) {
+      this.visibleAtmosphereLightsCount = 0;
+      return;
+    }
+    const { originX, originY, tileWidth, tileDepth, elevationStep } = this.projection.config;
+    const sx = world.scale.x;
+    const sy = world.scale.y;
+    const wx = world.position.x;
+    const wy = world.position.y;
+    const viewport = this.app?.screen ?? null;
+    const vis = this.visLightCheck;
+    if (viewport !== null) {
+      vis.viewport.x = viewport.x;
+      vis.viewport.y = viewport.y;
+      vis.viewport.width = viewport.width;
+      vis.viewport.height = viewport.height;
+      vis.projection.tileWidth = tileWidth;
+      vis.projection.tileDepth = tileDepth;
+      vis.projection.elevationStep = elevationStep;
+      vis.projection.scaleX = sx;
+      vis.projection.scaleY = sy;
+    }
+
+    let count = 0;
+    for (let i = 0; i < this.lights.length && count < MAX_LIGHTS; i += 1) {
+      const light = this.lights[i];
+      if (light === undefined) continue;
+      const intensity = this.computeLightIntensity(light, this.elapsedSec);
+      if (intensity <= 0.0001 || light.radius <= 0.0001) continue;
+
+      const floorWorldX = originX + light.x * tileWidth;
+      const floorWorldY = originY + light.y * tileDepth;
+      const screenX = wx + floorWorldX * sx;
+      const screenY = wy + floorWorldY * sy;
+
+      if (viewport !== null) {
+        vis.light.radius = light.radius;
+        vis.light.z = light.z;
+        vis.screenX = screenX;
+        vis.screenY = screenY;
+        if (!isLightVisibleInViewport(vis)) continue;
+      }
+
+      const slot = this.visibleAtmosphereLights[count]!;
+      slot.worldX = floorWorldX;
+      slot.floorWorldY = floorWorldY;
+      slot.heightPx = light.z * elevationStep;
+      slot.radiusPxX = light.radius * tileWidth;
+      slot.radiusPxY = light.radius * tileDepth;
+      slot.r = light.color[0];
+      slot.g = light.color[1];
+      slot.b = light.color[2];
+      slot.intensity = intensity;
+      slot.baseIntensity = light.intensity;
+      slot.isFlickering = light.flicker !== undefined && light.flicker.amount > 0;
+      slot.seed = light.flicker?.seed ?? i * 1.37;
+      count += 1;
+    }
+    this.visibleAtmosphereLightsCount = count;
+  }
+
+  private rebuildDynamicWallRoomIds(): void {
+    this.dynamicWallRoomIds.clear();
+    for (const light of this.shadowModel.lights) {
+      if (
+        light.roomId !== null &&
+        light.flicker !== undefined &&
+        light.flicker.amount > 0 &&
+        light.flicker.speed !== 0
+      ) {
+        this.dynamicWallRoomIds.add(light.roomId);
+      }
+    }
+  }
+
+  /** Согласует tint южных стен (`occlusionWalls`) с освещением и палитрой активного стиля (кэш статики). */
+  private updateOcclusionWallTints(style: RenderStyleConfig): void {
+    if (this.occlusionSprites.size === 0) return;
+    if (this.wallTintsDirty) {
+      for (const entry of this.occlusionSprites.values()) {
+        entry.sprite.tint = computeOcclusionWallTint(
+          entry.wall.roomId,
+          this.shadowModel.lights,
+          this.ambientColor,
+          this.blackoutMode,
+          this.lightEnabled,
+          style,
+          this.elapsedSec,
+        );
+      }
+      this.wallTintsDirty = false;
+      return;
+    }
+    if (!this.lightEnabled || this.dynamicWallRoomIds.size === 0) return;
+    for (const roomId of this.dynamicWallRoomIds) {
+      const entry = this.occlusionSprites.get(roomId);
+      if (entry === undefined) continue;
+      entry.sprite.tint = computeOcclusionWallTint(
+        entry.wall.roomId,
+        this.shadowModel.lights,
+        this.ambientColor,
+        this.blackoutMode,
+        this.lightEnabled,
+        style,
+        this.elapsedSec,
+      );
     }
   }
 
@@ -1018,7 +1051,7 @@ export class PixiRenderer {
       return;
     }
 
-    const { tileWidth, tileDepth, elevationStep } = this.projection.config;
+    const { originX, originY, tileWidth, tileDepth, elevationStep } = this.projection.config;
     const w = albedo.width;
     const h = albedo.height;
 
@@ -1028,7 +1061,7 @@ export class PixiRenderer {
     proj[2] = elevationStep;
 
     const amb = floorUniforms.uniforms.uAmbientColor as Float32Array;
-    const ambMul = this.blackoutMode ? 0.35 : 1.0;
+    const ambMul = this.blackoutMode ? BLACKOUT_AMBIENT_MULTIPLIER : 1.0;
     amb[0] = this.ambientColor[0] * ambMul;
     amb[1] = this.ambientColor[1] * ambMul;
     amb[2] = this.ambientColor[2] * ambMul;
@@ -1043,10 +1076,9 @@ export class PixiRenderer {
       const intensity = this.computeLightIntensity(light, 0);
       if (intensity <= 0.0001 || light.radius <= 0.0001) continue;
 
-      const floorScreen = this.projection.worldToScreen({ x: light.x, y: light.y });
       const o = count * 4;
-      posRad[o] = floorScreen.x;
-      posRad[o + 1] = floorScreen.y;
+      posRad[o] = originX + light.x * tileWidth;
+      posRad[o + 1] = originY + light.y * tileDepth;
       posRad[o + 2] = light.z * elevationStep;
       posRad[o + 3] = light.radius;
 
@@ -1087,14 +1119,19 @@ export class PixiRenderer {
     if (this.backgroundSprite !== null && this.lightEnabled) {
       this.backgroundSprite.texture = target;
     }
+    if (this.dynamicLightOverlaySprite !== null) {
+      this.dynamicLightOverlaySprite.texture = target;
+    }
   }
 
   /** Заполняет UniformGroup видимыми в кадре лампами из переданного списка. */
   private fillVisibleLightsUniforms(target: UniformGroup, sourceLights: readonly SceneLight[]): number {
     if (this.world === null) return 0;
-    const { tileWidth, tileDepth, elevationStep } = this.projection.config;
+    const { originX, originY, tileWidth, tileDepth, elevationStep } = this.projection.config;
     const sx = this.world.scale.x;
     const sy = this.world.scale.y;
+    const wx = this.world.position.x;
+    const wy = this.world.position.y;
 
     const proj = target.uniforms.uProjScale as Float32Array;
     proj[0] = tileWidth * sx;
@@ -1102,7 +1139,7 @@ export class PixiRenderer {
     proj[2] = elevationStep * sy;
 
     const amb = target.uniforms.uAmbientColor as Float32Array;
-    const ambMul = this.blackoutMode ? 0.35 : 1.0;
+    const ambMul = this.blackoutMode ? BLACKOUT_AMBIENT_MULTIPLIER : 1.0;
     amb[0] = this.ambientColor[0] * ambMul;
     amb[1] = this.ambientColor[1] * ambMul;
     amb[2] = this.ambientColor[2] * ambMul;
@@ -1110,6 +1147,18 @@ export class PixiRenderer {
     const posRad = target.uniforms.uLightPosRad as Float32Array;
     const colInt = target.uniforms.uLightColorInt as Float32Array;
     const viewport = this.app?.screen ?? null;
+    const vis = this.visLightCheck;
+    if (viewport !== null) {
+      vis.viewport.x = viewport.x;
+      vis.viewport.y = viewport.y;
+      vis.viewport.width = viewport.width;
+      vis.viewport.height = viewport.height;
+      vis.projection.tileWidth = tileWidth;
+      vis.projection.tileDepth = tileDepth;
+      vis.projection.elevationStep = elevationStep;
+      vis.projection.scaleX = sx;
+      vis.projection.scaleY = sy;
+    }
 
     let count = 0;
     for (let i = 0; i < sourceLights.length && count < MAX_LIGHTS; i += 1) {
@@ -1118,22 +1167,16 @@ export class PixiRenderer {
       const intensity = this.computeLightIntensity(light, this.elapsedSec);
       if (intensity <= 0.0001 || light.radius <= 0.0001) continue;
 
-      const floorScreen = this.projection.worldToScreen({ x: light.x, y: light.y });
-      const screenX = this.world.position.x + floorScreen.x * sx;
-      const screenY = this.world.position.y + floorScreen.y * sy;
+      const screenX = wx + (originX + light.x * tileWidth) * sx;
+      const screenY = wy + (originY + light.y * tileDepth) * sy;
 
       // Отсечение невидимых ламп на CPU: в шейдер уходят только те, чьё пятно попадает в кадр.
-      if (
-        viewport !== null &&
-        !isLightVisibleInViewport({
-          light: { radius: light.radius, z: light.z },
-          screenX,
-          screenY,
-          viewport,
-          projection: { tileWidth, tileDepth, elevationStep, scaleX: sx, scaleY: sy },
-        })
-      ) {
-        continue;
+      if (viewport !== null) {
+        vis.light.radius = light.radius;
+        vis.light.z = light.z;
+        vis.screenX = screenX;
+        vis.screenY = screenY;
+        if (!isLightVisibleInViewport(vis)) continue;
       }
 
       const o = count * 4;
@@ -1187,28 +1230,37 @@ export class PixiRenderer {
     this.fillVisibleLightsUniforms(this.sceneLightUniforms, this.lights);
   }
 
-  /** Переключает спрайт фона между кэшем статики (0 шейдеров) и динамическим проходом. */
+  /**
+   * Держит `backgroundSprite` без фильтров (0 полноэкранных FBO) и включает
+   * локальный `dynamicLightOverlaySprite` строго когда в кадре есть мерцающие лампы.
+   */
   private syncBackgroundLightingState(dynamicCount: number): void {
     const background = this.backgroundSprite;
+    const overlay = this.dynamicLightOverlaySprite;
     if (background === null || this.staticLitTexture === null) return;
+    if (Array.isArray(background.filters) && background.filters.length > 0) {
+      background.filters = null;
+    }
     if (!this.lightEnabled) {
       if (this.floorAlbedoTexture !== null && background.texture !== this.floorAlbedoTexture) {
         background.texture = this.floorAlbedoTexture;
       }
-      if (background.filters !== null) {
-        background.filters = null;
-      }
+      if (overlay !== null) overlay.visible = false;
       return;
     }
     if (background.texture !== this.staticLitTexture) {
       background.texture = this.staticLitTexture;
     }
-    const needsFilter = dynamicCount > 0 && this.roomLightFilter !== null;
-    const hasFilter = background.filters !== null && background.filters.length > 0;
-    if (needsFilter && !hasFilter) {
-      background.filters = [this.roomLightFilter!];
-    } else if (!needsFilter && hasFilter) {
-      background.filters = null;
+    const needsOverlay = dynamicCount > 0 && this.roomLightFilter !== null;
+    if (overlay !== null) {
+      if (overlay.texture !== this.staticLitTexture) overlay.texture = this.staticLitTexture;
+      const hasFilter = Array.isArray(overlay.filters) && overlay.filters.length > 0;
+      if (needsOverlay && !hasFilter) {
+        overlay.filters = [this.roomLightFilter!];
+      } else if (!needsOverlay && hasFilter) {
+        overlay.filters = null;
+      }
+      overlay.visible = needsOverlay;
     }
   }
 
@@ -1250,6 +1302,14 @@ export class PixiRenderer {
   private setupLightingDebugHotkeys(): void {
     if (this.onKeyDown !== null) return;
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl !== null &&
+        (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'l' || e.key === 'L' || e.key === 'д' || e.key === 'Д') {
         this.lightEnabled = !this.lightEnabled;
         this.applyLightFiltersVisibility();
@@ -1264,25 +1324,39 @@ export class PixiRenderer {
       }
       if (e.key === 'b' || e.key === 'B' || e.key === 'и' || e.key === 'И') {
         this.blackoutMode = !this.blackoutMode;
-        this.staticLightDirty = true;
+        this.onStyleChanged();
         console.warn('[scene-light] аварийный режим (blackout):', this.blackoutMode);
+        return;
       }
       if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
         this.filterAreaEnabled = !this.filterAreaEnabled;
         this.updateFilterAreas();
         console.warn('[floor-light] область фильтра:', this.filterAreaEnabled ? 'по кадру' : 'по всей текстуре');
+        return;
+      }
+      if (e.key === 'k' || e.key === 'K' || e.key === 'л' || e.key === 'Л') {
+        this.styleEnabled = !this.styleEnabled;
+        this.onStyleChanged();
+        console.warn('[render-style] A/B режим:', this.getActiveStyle().label);
+        return;
+      }
+      if (e.key === 'g' || e.key === 'G' || e.key === 'п' || e.key === 'П') {
+        this.styleEnabled = true;
+        this.stylePresetId = nextStylePreset(this.stylePresetId);
+        this.onStyleChanged();
+        console.warn('[render-style] пресет:', this.getActiveStyle().label);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     this.onKeyDown = onKeyDown;
     console.warn(
-      '[scene-light] клавиши: L = вкл/выкл свет | M = маркеры ламп | B = аварийный режим | F = область фильтра',
+      '[scene-light] клавиши: L = свет | M = маркеры | B = blackout | F = filterArea | K = A/B Hi-Bit стиль | G = пресет атмосферы',
     );
   }
 
   /**
    * Диагностика рендера в `window.__charDebug`: сколько ламп реально ушло в
-   * шейдер (после CPU-отсечения), размер экрана и режим области фильтра.
+   * шейдер (после CPU-отсечения), размер экрана, filterArea и метрики Hi-Bit стиля.
    */
   private updateDebugInfo(): void {
     const target = window as unknown as Record<string, unknown>;
@@ -1292,20 +1366,32 @@ export class PixiRenderer {
     const activeLightsInShader = staticCacheActive
       ? this.dynamicLightsVisibleCount
       : Number(this.sceneLightUniforms?.uniforms.uLightCount ?? 0);
+    const activeStyle = this.getActiveStyle();
     target.__charDebug = {
       ...previous,
       lightsInShader: activeLightsInShader,
       dynamicLightsInShader: this.dynamicLightsVisibleCount,
+      dynamicOverlayWidth: this.dynamicLightOverlaySprite?.visible ? Math.round(this.dynamicLightFilterArea.width) : 0,
+      dynamicOverlayHeight: this.dynamicLightOverlaySprite?.visible ? Math.round(this.dynamicLightFilterArea.height) : 0,
       staticLightCacheActive: staticCacheActive,
       lightsTotal: this.lights.length,
       screenWidth: screen?.width ?? 0,
       screenHeight: screen?.height ?? 0,
       devicePixelRatio: window.devicePixelRatio,
       filterAreaEnabled: this.filterAreaEnabled,
+      styleEnabled: this.styleEnabled,
+      stylePreset: activeStyle.id,
+      pixelSnap: activeStyle.pixelSnap,
+      godRaysVisible: this.atmosphereLayer?.stats.godRaysVisible ?? 0,
+      bloomHalosVisible: this.atmosphereLayer?.stats.bloomHalosVisible ?? 0,
+      fogLayersVisible: this.atmosphereLayer?.stats.fogLayersVisible ?? 0,
+      particlesActive: this.atmosphericParticles?.activeCount ?? 0,
+      particlesPoolSize: this.atmosphericParticles?.poolSize ?? 0,
     };
   }
 
   private applyLightFiltersVisibility(): void {
+    this.wallTintsDirty = true;
     if (this.lightMarkersContainer !== null) {
       this.lightMarkersContainer.visible = this.showLightMarkers && this.lightEnabled;
     }
@@ -1464,7 +1550,12 @@ export class PixiRenderer {
 
   /** Создаёт персональный фильтр для игрока, подключённый к общим лампам сцены. */
   private ensurePlayerLightFilter(entry: PlayerSprite): void {
-    if (entry.lightFilter !== null || !this.hasCharacterLighting() || this.sceneLightUniforms === null) {
+    if (
+      entry.lightFilter !== null ||
+      !this.hasCharacterLighting() ||
+      this.sceneLightUniforms === null ||
+      this.styleUniforms === null
+    ) {
       return;
     }
 
@@ -1477,6 +1568,7 @@ export class PixiRenderer {
         uNormalMap: this.charNormalSource!,
         uAoMap: this.charAoSource!,
         sceneLights: this.sceneLightUniforms,
+        styleUniforms: this.styleUniforms,
         charUniforms: {
           uFrameUV: { value: new Float32Array([0, 0, 1, 1]), type: 'vec4<f32>' },
           uAnchorY: { value: this.sheet?.originAnchor.y ?? 0.5, type: 'f32' },
@@ -1570,6 +1662,13 @@ export class PixiRenderer {
       if (this.floorLightUniforms === null) {
         this.floorLightUniforms = this.createLightUniformGroup();
       }
+      this.roomStyleTexWidth = albedo.width;
+      this.roomStyleTexHeight = albedo.height;
+      if (this.styleUniforms === null) {
+        this.styleUniforms = createStyleUniformGroup(this.getActiveStyle(), albedo.width, albedo.height);
+      } else {
+        syncStyleUniformGroup(this.styleUniforms, this.getActiveStyle(), albedo.width, albedo.height);
+      }
       this.roomLightFilter?.destroy();
       this.roomLightFilter = Filter.from({
         gl: {
@@ -1581,6 +1680,7 @@ export class PixiRenderer {
           uDataMap: dataTex.source,
           uAlbedoMap: albedo.source,
           sceneLights: this.floorLightUniforms,
+          styleUniforms: this.styleUniforms,
           roomUniforms: {
             uRoomBounds: {
               value: new Float32Array([0, 0, albedo.width, albedo.height]),
@@ -1592,9 +1692,9 @@ export class PixiRenderer {
             },
             // Фон этажа не зеркалится (anchor 0,0, scale.x = 1).
             uMirrorX: { value: 0.0, type: 'f32' },
-            uLightGain: { value: 1.0, type: 'f32' },
-            uAoStrength: { value: 1.4, type: 'f32' },
-            uSpecStrength: { value: 0.15, type: 'f32' },
+            uLightGain: { value: 1.35, type: 'f32' },
+            uAoStrength: { value: 1.05, type: 'f32' },
+            uSpecStrength: { value: 0.16, type: 'f32' },
             uOverlayMode: { value: 0.0, type: 'f32' },
           },
         },
@@ -1612,9 +1712,20 @@ export class PixiRenderer {
         resolution: 1,
         scaleMode: 'nearest',
       });
+      const overlay = new Sprite(this.staticLitTexture);
+      overlay.anchor.set(0);
+      overlay.position.set(0, 0);
+      overlay.roundPixels = this.getActiveStyle().pixelSnap;
+      overlay.zIndex = -99999;
+      overlay.eventMode = 'none';
+      overlay.visible = false;
+      overlay.filters = [this.roomLightFilter];
+      overlay.filterArea = this.dynamicLightFilterArea;
+      this.world?.addChild(overlay);
+      this.dynamicLightOverlaySprite = overlay;
       this.staticLightDirty = true;
       sprite.filters = null;
-      console.warn('[floor-light] динамическое освещение этажа активно (кэш статики включён):', normalUrl, dataUrl);
+      console.warn('[floor-light] динамическое освещение этажа активно (кэш статики + локальный overlay FBO):', normalUrl, dataUrl);
     } catch (error) {
       console.warn('[floor-light] карты не найдены, оставлен запечённый фон:', error);
       this.disposeStaticLitTexture();
@@ -1641,6 +1752,13 @@ export class PixiRenderer {
       room.texture = albedoTex;
 
       const { elevationStep } = this.projection.config;
+      this.roomStyleTexWidth = albedoTex.width;
+      this.roomStyleTexHeight = albedoTex.height;
+      if (this.styleUniforms === null) {
+        this.styleUniforms = createStyleUniformGroup(this.getActiveStyle(), albedoTex.width, albedoTex.height);
+      } else {
+        syncStyleUniformGroup(this.styleUniforms, this.getActiveStyle(), albedoTex.width, albedoTex.height);
+      }
 
       this.roomLightFilter = Filter.from({
         gl: {
@@ -1652,6 +1770,7 @@ export class PixiRenderer {
           uDataMap: dataTex.source,
           uAlbedoMap: albedoTex.source,
           sceneLights: this.sceneLightUniforms,
+          styleUniforms: this.styleUniforms,
           roomUniforms: {
             uRoomBounds: {
               value: new Float32Array([0, 0, albedoTex.width, albedoTex.height]),
@@ -1694,9 +1813,65 @@ export class PixiRenderer {
     const world = this.world;
     if (app === null || world === null) return;
     const screen = app.screen;
+    const wx = world.position.x;
+    const wy = world.position.y;
+    const wsx = world.scale.x;
+    const wsy = world.scale.y;
 
-    const background = this.backgroundSprite;
-    if (background !== null) {
+    const overlay = this.dynamicLightOverlaySprite;
+    if (overlay !== null && overlay.visible && this.floorLightUniforms !== null && this.dynamicLightsVisibleCount > 0) {
+      const texW = overlay.texture.width;
+      const texH = overlay.texture.height;
+      if (!this.filterAreaEnabled) {
+        this.fullFilterArea.x = 0;
+        this.fullFilterArea.y = 0;
+        this.fullFilterArea.width = texW;
+        this.fullFilterArea.height = texH;
+        overlay.filterArea = this.fullFilterArea;
+      } else {
+        const sx = wsx === 0 ? 1 : wsx;
+        const sy = wsy === 0 ? 1 : wsy;
+        const visX0 = Math.max(0, Math.min((screen.x - wx) / sx, (screen.x + screen.width - wx) / sx));
+        const visX1 = Math.min(texW, Math.max((screen.x - wx) / sx, (screen.x + screen.width - wx) / sx));
+        const visY0 = Math.max(0, Math.min((screen.y - wy) / sy, (screen.y + screen.height - wy) / sy));
+        const visY1 = Math.min(texH, Math.max((screen.y - wy) / sy, (screen.y + screen.height - wy) / sy));
+
+        const { tileWidth, tileDepth, elevationStep } = this.projection.config;
+        const maxWallHeightPx = FLOOR_1_WALL_HEIGHT_TILES * elevationStep;
+        const posRad = this.floorLightUniforms.uniforms.uLightPosRad as Float32Array;
+        let minX = texW;
+        let minY = texH;
+        let maxX = 0;
+        let maxY = 0;
+        for (let i = 0; i < this.dynamicLightsVisibleCount; i += 1) {
+          const o = i * 4;
+          const lx = (posRad[o]! - wx) / sx;
+          const ly = (posRad[o + 1]! - wy) / sy;
+          const rad = posRad[o + 3]!;
+          const rx = rad * tileWidth + 8;
+          const ryDown = rad * tileDepth + 8;
+          const ryUp = rad * tileDepth + maxWallHeightPx + 8;
+          if (lx - rx < minX) minX = lx - rx;
+          if (lx + rx > maxX) maxX = lx + rx;
+          if (ly - ryUp < minY) minY = ly - ryUp;
+          if (ly + ryDown > maxY) maxY = ly + ryDown;
+        }
+        const cx0 = Math.floor(Math.max(visX0, minX));
+        const cy0 = Math.floor(Math.max(visY0, minY));
+        const cx1 = Math.ceil(Math.min(visX1, maxX));
+        const cy1 = Math.ceil(Math.min(visY1, maxY));
+        if (cx1 > cx0 && cy1 > cy0) {
+          this.dynamicLightFilterArea.x = cx0;
+          this.dynamicLightFilterArea.y = cy0;
+          this.dynamicLightFilterArea.width = cx1 - cx0;
+          this.dynamicLightFilterArea.height = cy1 - cy0;
+          overlay.filterArea = this.dynamicLightFilterArea;
+        } else {
+          overlay.visible = false;
+        }
+      }
+    } else if (this.backgroundSprite !== null && this.staticLitTexture === null) {
+      const background = this.backgroundSprite;
       if (!this.filterAreaEnabled) {
         this.fullFilterArea.x = 0;
         this.fullFilterArea.y = 0;
@@ -1704,15 +1879,16 @@ export class PixiRenderer {
         this.fullFilterArea.height = background.texture.height;
         background.filterArea = this.fullFilterArea;
       } else {
-        const area = screenRectToLocal({
-          screen,
-          origin: { x: world.position.x, y: world.position.y },
-          scale: { x: world.scale.x, y: world.scale.y },
-        });
-        this.backgroundFilterArea.x = area.x;
-        this.backgroundFilterArea.y = area.y;
-        this.backgroundFilterArea.width = area.width;
-        this.backgroundFilterArea.height = area.height;
+        const sx = wsx === 0 ? 1 : wsx;
+        const sy = wsy === 0 ? 1 : wsy;
+        const x0 = (screen.x - wx) / sx;
+        const x1 = (screen.x + screen.width - wx) / sx;
+        const y0 = (screen.y - wy) / sy;
+        const y1 = (screen.y + screen.height - wy) / sy;
+        this.backgroundFilterArea.x = Math.min(x0, x1);
+        this.backgroundFilterArea.y = Math.min(y0, y1);
+        this.backgroundFilterArea.width = Math.abs(x1 - x0);
+        this.backgroundFilterArea.height = Math.abs(y1 - y0);
         background.filterArea = this.backgroundFilterArea;
       }
     }
@@ -1727,18 +1903,20 @@ export class PixiRenderer {
         room.filterArea = this.fullFilterArea;
       } else {
         // Запечённая комната P03: своя позиция и зеркальный scale.x = -1.
-        const area = screenRectToLocal({
-          screen,
-          origin: {
-            x: world.position.x + room.position.x * world.scale.x,
-            y: world.position.y + room.position.y * world.scale.y,
-          },
-          scale: { x: world.scale.x * room.scale.x, y: world.scale.y * room.scale.y },
-        });
-        this.roomFilterArea.x = area.x;
-        this.roomFilterArea.y = area.y;
-        this.roomFilterArea.width = area.width;
-        this.roomFilterArea.height = area.height;
+        const ox = wx + room.position.x * wsx;
+        const oy = wy + room.position.y * wsy;
+        const rawSx = wsx * room.scale.x;
+        const rawSy = wsy * room.scale.y;
+        const sx = rawSx === 0 ? 1 : rawSx;
+        const sy = rawSy === 0 ? 1 : rawSy;
+        const x0 = (screen.x - ox) / sx;
+        const x1 = (screen.x + screen.width - ox) / sx;
+        const y0 = (screen.y - oy) / sy;
+        const y1 = (screen.y + screen.height - oy) / sy;
+        this.roomFilterArea.x = Math.min(x0, x1);
+        this.roomFilterArea.y = Math.min(y0, y1);
+        this.roomFilterArea.width = Math.abs(x1 - x0);
+        this.roomFilterArea.height = Math.abs(y1 - y0);
         room.filterArea = this.roomFilterArea;
       }
     }
@@ -1805,6 +1983,7 @@ export class PixiRenderer {
     this.disposeStaticLitTexture();
     this.backgroundSprite?.destroy();
     this.backgroundSprite = null;
+    const pixelSnap = this.getActiveStyle().pixelSnap;
     if (visuals.albedoUrl !== null) {
       const texture = (await Assets.load(visuals.albedoUrl)) as Texture;
       texture.source.scaleMode = 'nearest';
@@ -1812,6 +1991,7 @@ export class PixiRenderer {
       const sprite = new Sprite(texture);
       sprite.anchor.set(0);
       sprite.position.set(0, 0);
+      sprite.roundPixels = pixelSnap;
       sprite.zIndex = -100000;
       world.addChild(sprite);
       this.backgroundSprite = sprite;
@@ -1829,12 +2009,17 @@ export class PixiRenderer {
       // zIndex будет вычисляться динамически на каждом кадре через computeWallSortY
       this.world.addChild(layer);
       this.occlusionLayer = layer;
-      for (const wall of visuals.occlusionWalls) {
-        const texture = (await Assets.load(wall.texture)) as Texture;
+      const wallTextures = (await Promise.all(
+        visuals.occlusionWalls.map((wall) => Assets.load(wall.texture)),
+      )) as Texture[];
+      for (let i = 0; i < visuals.occlusionWalls.length; i += 1) {
+        const wall = visuals.occlusionWalls[i]!;
+        const texture = wallTextures[i]!;
         texture.source.scaleMode = 'nearest';
         texture.source.update();
         const sprite = new Sprite(texture);
         sprite.anchor.set(0);
+        sprite.roundPixels = pixelSnap;
         // Поддержка обрезанных PNG: используем offsetX/offsetY и width/height из конфига стены
         const offsetX = wall.offsetX ?? 0;
         const offsetY = wall.offsetY ?? 0;
@@ -1846,6 +2031,7 @@ export class PixiRenderer {
         this.occlusionSprites.set(wall.roomId, { sprite, wall, alpha: 1 });
       }
       this.occlusionWalls = visuals.occlusionWalls.slice();
+      this.wallTintsDirty = true;
     }
 
     // 5. Источники света из манифеста этажа (если есть).
@@ -1866,6 +2052,15 @@ export class PixiRenderer {
       }));
       this.setLights(sceneLights);
     }
+
+    // Прогрев текстур этажа и южных стен в GPU заранее — убирает микрофриз при первом заходе в комнату.
+    if (this.app !== null) {
+      try {
+        await this.app.renderer.prepare.upload(world);
+      } catch {
+        // В headless/неподдерживаемых окружениях игнорируем — текстуры загрузятся лениво.
+      }
+    }
   }
 
   /** Снос слоя южных стен (при смене этажа или уничтожении сцены). */
@@ -1874,6 +2069,7 @@ export class PixiRenderer {
     this.occlusionSprites.clear();
     this.occlusionWalls = [];
     this.occludedRoomIds.clear();
+    this.wallTintsDirty = true;
     this.lastOcclusionPlayerX = Number.NaN;
     this.lastOcclusionPlayerY = Number.NaN;
     this.occlusionSettled = false;

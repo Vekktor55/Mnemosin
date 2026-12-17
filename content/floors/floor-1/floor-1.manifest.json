@@ -7111,18 +7111,6 @@
     },
     {
       "from": {
-        "gx": 14,
-        "gy": 25
-      },
-      "to": {
-        "gx": 14,
-        "gy": 26
-      },
-      "blocksMovement": true,
-      "blocksVision": true
-    },
-    {
-      "from": {
         "gx": 15,
         "gy": 25
       },
@@ -7212,18 +7200,6 @@
       },
       "to": {
         "gx": 22,
-        "gy": 26
-      },
-      "blocksMovement": true,
-      "blocksVision": true
-    },
-    {
-      "from": {
-        "gx": 24,
-        "gy": 25
-      },
-      "to": {
-        "gx": 24,
         "gy": 26
       },
       "blocksMovement": true,
@@ -7583,6 +7559,36 @@
         },
         {
           "gx": 23,
+          "gy": 26
+        }
+      ],
+      "initialState": "closed"
+    },
+    {
+      "portalId": "door_06_07",
+      "kind": "door",
+      "cells": [
+        {
+          "gx": 14,
+          "gy": 25
+        },
+        {
+          "gx": 14,
+          "gy": 26
+        }
+      ],
+      "initialState": "open"
+    },
+    {
+      "portalId": "door_14_15_b",
+      "kind": "airlock",
+      "cells": [
+        {
+          "gx": 24,
+          "gy": 25
+        },
+        {
+          "gx": 24,
           "gy": 26
         }
       ],
@@ -10659,13 +10665,106 @@
     {
       "anchorId": "generator_main",
       "cell": {
-        "gx": 20,
-        "gy": 5
+        "gx": 16,
+        "gy": 28
       },
       "kind": "generator"
+    },
+    {
+      "anchorId": "task_waiting_code_notice",
+      "cell": {
+        "gx": 28,
+        "gy": 11
+      },
+      "kind": "task",
+      "label": "Объявление с кодом доступа (Зал ожидания)",
+      "taskId": "floor1_read_storage_code"
+    },
+    {
+      "anchorId": "task_storage_cabinet",
+      "cell": {
+        "gx": 8,
+        "gy": 22
+      },
+      "kind": "task",
+      "label": "Запираемый шкаф (Склад)",
+      "taskId": "floor1_unlock_storage_cabinet"
+    },
+    {
+      "anchorId": "task_server_diagnostics",
+      "cell": {
+        "gx": 19,
+        "gy": 27
+      },
+      "kind": "task",
+      "label": "Стойка диагностики (Серверная)",
+      "taskId": "floor1_hold_server_check"
+    },
+    {
+      "anchorId": "task_wc_male_note",
+      "cell": {
+        "gx": 2,
+        "gy": 15
+      },
+      "kind": "task",
+      "label": "Записка сотрудника (Туалет М)",
+      "taskId": "floor1_read_wc_note"
     }
   ],
-  "tasks": [],
+  "tasks": [
+    {
+      "taskId": "floor1_read_storage_code",
+      "title": "Прочитать код доступа от шкафа в зале ожидания",
+      "anchorId": "task_waiting_code_notice",
+      "proximityRadius": 1.5,
+      "primitive": "read",
+      "targetAnchorId": "task_waiting_code_notice",
+      "contentRef": "floor1/waiting_room_storage_code"
+    },
+    {
+      "taskId": "floor1_unlock_storage_cabinet",
+      "title": "Ввести код и открыть шкаф на складе",
+      "anchorId": "task_storage_cabinet",
+      "proximityRadius": 1.5,
+      "primitive": "keypad",
+      "targetAnchorId": "task_storage_cabinet",
+      "sequence": ["4", "8", "1", "5"]
+    },
+    {
+      "taskId": "floor1_deliver_diagnostic_cassette",
+      "title": "Доставить диагностическую кассету со склада в терминал охраны",
+      "anchorId": "task_storage_cabinet",
+      "proximityRadius": 1.5,
+      "availability": {
+        "requiresGeneratorPower": true
+      },
+      "primitive": "pickup_insert",
+      "sourceAnchorId": "task_storage_cabinet",
+      "targetAnchorId": "info_terminal_security",
+      "itemId": "diagnostic_cassette_f1",
+      "durationMs": 2500
+    },
+    {
+      "taskId": "floor1_hold_server_check",
+      "title": "Провести диагностику стойки в серверной",
+      "anchorId": "task_server_diagnostics",
+      "proximityRadius": 1.5,
+      "availability": {
+        "requiresGeneratorPower": true
+      },
+      "primitive": "hold",
+      "durationMs": 4000
+    },
+    {
+      "taskId": "floor1_read_wc_note",
+      "title": "Осмотреть забытую записку сотрудника",
+      "anchorId": "task_wc_male_note",
+      "proximityRadius": 1.5,
+      "primitive": "read",
+      "targetAnchorId": "task_wc_male_note",
+      "contentRef": "floor1/wc_male_staff_note"
+    }
+  ],
   "lights": [
     {
       "lightId": "light_reception_main",
