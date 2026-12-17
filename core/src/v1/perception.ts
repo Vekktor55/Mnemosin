@@ -177,28 +177,16 @@ export function createTerminalFilter(
  * если на этаже есть генератор (иначе искажения оборудования не активируются).
  */
 export function createHoldLabelFilter(
-  state: V1PerceptionState,
+  _state: V1PerceptionState,
   context: () => V1PerceptionContext,
   config: V1PerceptionConfig,
-  idGenerator: () => string,
+  _idGenerator: () => string,
 ): V1HoldLabelFilter {
   return (holdKind, participantId, anchorId) => {
     const ctx = context();
     const generatorAnchorId = ctx.generatorAnchorId;
     if (generatorAnchorId === null) return null;
     if (!isCarrierGeneratorHold(ctx, participantId, holdKind, anchorId)) return null;
-    upsertFlag(state, {
-      distortionId: idGenerator(),
-      kind: 'action_label_substitution',
-      targetParticipantId: participantId,
-      floorIndex: ctx.floorIndex,
-      payload: {
-        anchorId: generatorAnchorId,
-        displayedLabel: config.generatorResetLabel,
-        actualAction: 'power_cut',
-      },
-      expiresAtTick: null,
-    });
     return config.generatorResetLabel;
   };
 }
@@ -370,8 +358,23 @@ export class V1Perception {
     resetPerceptionFlags(this.state);
   }
 
-  /** Приватные флаги искажений участника. */
+  /** Приватные серверные флаги искажений участника (не отправляются клиенту). */
   getFlags(participantId: ParticipantId): readonly PerceptionDistortionFlag[] {
     return getDistortionFlags(this.state, participantId);
+  }
+
+  /**
+   * Готовые подписи якорей для UI конкретного участника (без утечки роли).
+   *
+   * Для Носителя на 2+ этаже с генератором подменяет подпись якоря генератора;
+   * для остальных участников возвращает пустую карту (используются штатные подписи).
+   */
+  getAnchorLabels(participantId: ParticipantId): Readonly<Record<string, string>> {
+    const ctx = this.context();
+    const generatorAnchorId = ctx.generatorAnchorId;
+    if (generatorAnchorId === null) return {};
+    const player = ctx.world.players.get(participantId);
+    if (player === undefined || player.role !== 'carrier' || ctx.floorIndex < 2) return {};
+    return { [generatorAnchorId]: this.config.generatorResetLabel };
   }
 }

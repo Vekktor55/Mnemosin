@@ -27,6 +27,7 @@ import {
   type PlayerSceneEntity,
   type SceneDeltaPayload,
   type SceneKeyframePayload,
+  type SceneObject,
   type SceneInputAckMessage,
 } from '@mnemosin/contracts';
 
@@ -93,11 +94,20 @@ export class GameWorld {
   private ownParticipantId: string | null = null;
   private doorPortalState: 'open' | 'closed' | 'locked' | null = null;
   private readonly lastRemotePositions = new Map<string, { x: number; y: number }>();
+  private readonly sceneObjects = new Map<string, SceneObject>();
   private serverClockOffsetMs = 0;
+<<<<<<< ours
   /** Сколько тиков продублировать стоп-пакет `{0, 0}` после отпускания клавиш. */
   private pendingStopRepeats = 0;
   /** Флаг, что на текущий фиксированный шаг input уже был отправлен из onDirectionChange(). */
   private sentInputForPendingStep = false;
+=======
+  private hasServerClockOffset = false;
+  private lastInputSentAt = Number.NEGATIVE_INFINITY;
+  private pendingDirectionChange = false;
+  private disposed = false;
+  private inputSendTimer: ReturnType<typeof setInterval> | null = null;
+>>>>>>> theirs
   private frameHandle: number | null = null;
   private lastFrameAt = 0;
   private lastFrameTimeMs = 0;
@@ -172,10 +182,14 @@ export class GameWorld {
     // Идемпотентно: подписка должна существовать до любого входящего кадра.
     this.attach();
 
+    if (this.disposed) return;
+
     // Загружаем визуальные данные этажа (включая коллизионную геометрию)
     const visuals = await loadFloorVisuals(fetch);
+    if (this.disposed) return;
     if (visuals !== null) {
       await this.renderer.setFloorVisuals(visuals);
+      if (this.disposed) return;
       // Инициализируем клиентский мир коллизий
       if (visuals.collisionWorld) {
         setCollisionWorld(visuals.collisionWorld);
@@ -186,6 +200,7 @@ export class GameWorld {
       // P03-fallback: baked-комната без клиентских коллизий
       await this.renderer.init(this.parent);
     }
+    if (this.disposed) return;
 
     this.rendererReady = true;
     this.syncViewportSize();
@@ -204,6 +219,17 @@ export class GameWorld {
     this.flushPendingKeyframe();
     this.markClientReady();
 
+<<<<<<< ours
+=======
+    this.inputSendTimer = setInterval(() => {
+      const direction = this.input.current();
+      if (direction.directionX !== 0 || direction.directionY !== 0 || this.pendingDirectionChange) {
+        this.pendingDirectionChange = false;
+        this.transmitInput(direction);
+      }
+    }, INPUT_SEND_INTERVAL_MS);
+
+>>>>>>> theirs
     this.lastFrameAt = performance.now();
     this.lastHudAt = this.lastFrameAt;
     const loop = (now: number): void => {
@@ -217,6 +243,9 @@ export class GameWorld {
   }
 
   destroy(): void {
+    this.disposed = true;
+    this.pendingDirectionChange = false;
+    this.lastInputSentAt = Number.NEGATIVE_INFINITY;
     if (this.frameHandle !== null) this.frameScheduler.cancel(this.frameHandle);
     this.frameHandle = null;
     this.resizeObserver?.disconnect();
@@ -247,6 +276,10 @@ export class GameWorld {
     this.lastResyncRequestAt = null;
     this.ownParticipantId = payload.actorId;
     this.doorPortalState = null;
+    this.sceneObjects.clear();
+    this.hasServerClockOffset = false;
+    this.lastInputSentAt = Number.NEGATIVE_INFINITY;
+    this.pendingDirectionChange = false;
     this.interpolation.reset();
     this.lastRemotePositions.clear();
     this.prediction = null;
@@ -270,6 +303,13 @@ export class GameWorld {
     this.interpolation.reset();
     this.prediction = this.newPredictionFromKeyframe(keyframe);
     this.applyProjection(keyframe.projection.entities, keyframe.simulationTick, keyframe.serverTimeMs);
+    this.sceneObjects.clear();
+    for (const object of keyframe.projection.objects) {
+      this.sceneObjects.set(object.objectId, object);
+      if (object.portalState !== undefined) {
+        updatePortalState(object.objectId, object.portalState);
+      }
+    }
     this.renderer.setSceneObjects(keyframe.projection.objects);
     this.doorPortalState =
       keyframe.projection.objects.find((object) => object.portalState !== undefined)?.portalState ?? null;
@@ -300,11 +340,24 @@ export class GameWorld {
       this.lastRemotePositions.delete(participantId);
       this.renderer.removePlayer(participantId);
     }
-    // Обновляем состояния порталов для клиентских коллизий
+    // Обновляем состояния объектов и порталов (коллизии + визуал рендерера)
+    let objectsChanged = false;
     for (const object of delta.objectUpserts) {
+      this.sceneObjects.set(object.objectId, object);
+      objectsChanged = true;
       if (object.portalState !== undefined) {
         updatePortalState(object.objectId, object.portalState);
       }
+    }
+    for (const objectId of delta.objectRemovals) {
+      if (this.sceneObjects.delete(objectId)) {
+        objectsChanged = true;
+      }
+    }
+    if (objectsChanged) {
+      const currentObjects = [...this.sceneObjects.values()];
+      this.renderer.setSceneObjects(currentObjects);
+      this.doorPortalState = currentObjects.find((object) => object.portalState !== undefined)?.portalState ?? null;
     }
     if (delta.ownActorState !== undefined && this.prediction !== null) {
       if (
@@ -387,10 +440,21 @@ export class GameWorld {
 
   private onDirectionChange(): void {
     const direction = this.input.current();
+<<<<<<< ours
     this.inputChangedAt = performance.now();
     this.pendingStopRepeats = direction.directionX === 0 && direction.directionY === 0 ? 2 : 0;
     this.sentInputForPendingStep = true;
     this.transmitInput(direction);
+=======
+    const now = performance.now();
+    this.inputChangedAt = now;
+    if (now - this.lastInputSentAt >= INPUT_SEND_INTERVAL_MS) {
+      this.pendingDirectionChange = false;
+      this.transmitInput(direction);
+    } else {
+      this.pendingDirectionChange = true;
+    }
+>>>>>>> theirs
   }
 
   /** Отправляет input строго в фазе с фиксированным 20 Гц шагом prediction.advance(). */
@@ -419,10 +483,14 @@ export class GameWorld {
     }
     const info = this.ws.getConnectionInfo();
     if (info === null || this.prediction === null) return;
+<<<<<<< ours
     if (this.cachedInputStreamIdRaw !== info.inputStreamId || this.cachedInputStreamIdParsed === null) {
       this.cachedInputStreamIdRaw = info.inputStreamId;
       this.cachedInputStreamIdParsed = InputStreamId.parse(info.inputStreamId);
     }
+=======
+    this.lastInputSentAt = performance.now();
+>>>>>>> theirs
     const sequence = this.prediction.onInput(direction);
     this.ws.send('scene:input', {
       inputStreamId: this.cachedInputStreamIdParsed,
@@ -510,7 +578,13 @@ export class GameWorld {
   }
 
   private syncServerClock(serverTimeMs: number): void {
-    this.serverClockOffsetMs = serverTimeMs - performance.now();
+    const sample = serverTimeMs - performance.now();
+    if (!this.hasServerClockOffset || Math.abs(sample - this.serverClockOffsetMs) > 500) {
+      this.serverClockOffsetMs = sample;
+      this.hasServerClockOffset = true;
+      return;
+    }
+    this.serverClockOffsetMs = this.serverClockOffsetMs * 0.9 + sample * 0.1;
   }
 
   private setReady(playerCount: number): void {

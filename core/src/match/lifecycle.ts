@@ -243,16 +243,33 @@ export class V1MatchLifecycle {
       }
     }
     this.votes.set(participantId, vote);
-    this.recomputeVoteState();
-    if (this.voteState.votesFor >= this.voteState.threshold) {
-      this.resolveVote('ejected', this.firstEjectTarget(), nowMs);
-    } else if (this.voteState.votesAgainst >= this.voteState.threshold) {
+    const tally = this.recomputeVoteState();
+    const activeCount = this.activeParticipantIds().length;
+    const remainingVoters = Math.max(0, activeCount - this.votes.size);
+    if (tally.leaderId !== null && tally.leaderVotes >= this.voteState.threshold) {
+      this.resolveVote('ejected', tally.leaderId, nowMs);
+    } else if (
+      tally.skipVotes >= this.voteState.threshold ||
+      remainingVoters === 0 ||
+      (tally.leaderVotes > 0 && tally.leaderVotes + remainingVoters < this.voteState.threshold)
+    ) {
       this.resolveVote('skipped', null, nowMs);
     }
     return this.finish(begin);
   }
 
-  /** Доставка чистого шприца на финальный этаж (шаг к победеде мирных). */
+  /** Заражение шприца предателем: уменьшает число доступных чистых шприцов. */
+  reportSyringeContaminated(nowMs: number): V1TransitionResult {
+    const begin = this.begin(nowMs);
+    if (this.matchResult !== null) {
+      return this.finish(begin);
+    }
+    this.contaminatedSyringes += 1;
+    this.pushTimeline('syringe_contaminated', 'Шприц заражён');
+    return this.finish(begin);
+  }
+
+  /** Доставка чистого шприца на финальный этаж (шаг к победе мирных). */
   reportCleanSyringeDelivered(nowMs: number): V1TransitionResult {
     const begin = this.begin(nowMs);
     this.requirePlayablePhase('reportCleanSyringeDelivered');
@@ -593,22 +610,36 @@ export class V1MatchLifecycle {
     return Math.max(1, Math.floor(active / 2) + 1);
   }
 
-  private recomputeVoteState(): void {
-    const votes = [...this.votes.values()];
+  private recomputeVoteState(): {
+    readonly leaderId: ParticipantId | null;
+    readonly leaderVotes: number;
+    readonly skipVotes: number;
+  } {
+    const ejectCounts = new Map<ParticipantId, number>();
+    let skipVotes = 0;
+    for (const vote of this.votes.values()) {
+      if (vote.action === 'skip') {
+        skipVotes += 1;
+      } else if (vote.action === 'eject' && vote.targetParticipantId !== undefined) {
+        ejectCounts.set(vote.targetParticipantId, (ejectCounts.get(vote.targetParticipantId) ?? 0) + 1);
+      }
+    }
+    let leaderId: ParticipantId | null = null;
+    let leaderVotes = 0;
+    for (const [targetId, count] of ejectCounts) {
+      if (count > leaderVotes) {
+        leaderVotes = count;
+        leaderId = targetId;
+      }
+    }
     this.voteState = {
       status: 'open',
       action: null,
-      votesFor: votes.filter((vote) => vote.action === 'eject').length,
-      votesAgainst: votes.filter((vote) => vote.action === 'skip').length,
+      votesFor: leaderVotes,
+      votesAgainst: skipVotes,
       threshold: this.voteThreshold(),
     };
-  }
-
-  private firstEjectTarget(): ParticipantId | null {
-    for (const vote of this.votes.values()) {
-      if (vote.action === 'eject' && vote.targetParticipantId !== undefined) return vote.targetParticipantId;
-    }
-    return null;
+    return { leaderId, leaderVotes, skipVotes };
   }
 
   private resolveVote(outcome: 'ejected' | 'skipped', target: ParticipantId | null, nowMs: number): void {
@@ -730,12 +761,9 @@ export class V1MatchLifecycle {
     });
   }
 
-  /** Хронология 4–6 событий: первые четыре и два последних (финал сохраняется). */
+  /** Хронология до 6 событий: при > 6 сохраняются первые четыре и два последних. */
   private buildTimeline(): V1TimelineEvent[] {
     const events = [...this.timeline];
-    if (events.length < 4) {
-      throw new AppError('CONFLICT', 'Timeline requires at least 4 key events', { count: events.length });
-    }
     if (events.length <= 6) return events;
     return [...events.slice(0, 4), ...events.slice(events.length - 2)];
   }

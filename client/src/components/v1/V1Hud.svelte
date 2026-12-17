@@ -145,10 +145,7 @@
   }
 
   function substitutedLabel(view: V1RealtimePlayerView, anchorId: string, fallback: string): string {
-    const distortion = view.distortions.find(
-      (flag) => flag.kind === 'action_label_substitution' && flag.payload.anchorId === anchorId,
-    );
-    return distortion?.kind === 'action_label_substitution' ? distortion.payload.displayedLabel : fallback;
+    return view.anchorLabels[anchorId] ?? fallback;
   }
 
   function nearestActionLabel(): string {

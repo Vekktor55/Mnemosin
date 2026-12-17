@@ -94,6 +94,7 @@ export class V1Session implements WsV1MatchPort {
   private readonly attachments = new Map<ParticipantId, WsV1Attachment>();
   private readonly pendingProtocolReads = new Map<ParticipantId, PendingProtocolRead>();
   private readonly scanCompletions: V1ScanCompletion[] = [];
+  private scanSeq = 0;
   private started = false;
   private lastNowMs: number | null = null;
   private currentFloorIndex = 1;
@@ -163,7 +164,9 @@ export class V1Session implements WsV1MatchPort {
     this.attachments.set(attachment.participantId, attachment);
     const now = this.ensureStarted(nowMs);
     this.publishParticipant(attachment, now);
-    this.markPublished(now);
+    if (!this.hasPublishedState) {
+      this.markPublished(now);
+    }
   }
 
   detach(participantId: ParticipantId, connectionId: string): void {
@@ -184,6 +187,7 @@ export class V1Session implements WsV1MatchPort {
     try {
       this.requireKnownParticipant(participantId);
       this.routeCommand(participantId, message, now);
+      this.publishAll(now);
     } catch (error) {
       if (error instanceof V1CommandRejected) {
         this.sendError(participantId, 'INPUT_INVALID', 'v1.command_rejected', false, error.message);
@@ -194,7 +198,6 @@ export class V1Session implements WsV1MatchPort {
         this.sendError(participantId, 'INTERNAL_ERROR', 'v1.internal_error', true);
       }
     }
-    this.publishAll(now);
   }
 
   tick(players: readonly WsHotPlayerState[], nowMs: number): void {
@@ -217,7 +220,11 @@ export class V1Session implements WsV1MatchPort {
       this.refreshFloorCache(floorIndex);
     }
     this.mechanics.tick(now);
-    this.scanCompletions.push(...this.mechanics.drainScanCompletions());
+    const drainedScans = this.mechanics.drainScanCompletions();
+    if (drainedScans.length > 0) {
+      this.scanSeq += drainedScans.length;
+      this.scanCompletions.push(...drainedScans);
+    }
     if (this.scanCompletions.length > this.config.maxScanResults) {
       this.scanCompletions.splice(0, this.scanCompletions.length - this.config.maxScanResults);
     }
@@ -230,7 +237,7 @@ export class V1Session implements WsV1MatchPort {
     const [hashA, hashB] = this.computeStateHash();
     const changed = !this.hasPublishedState || hashA !== this.lastPublishedHashA || hashB !== this.lastPublishedHashB;
     const throttled = this.needsPeriodicPublish() && now - this.lastPublishedAtMs >= this.publishThrottleMs;
-    if (changed || throttled) this.publishAll(now);
+    if (changed || throttled) this.publishAll(now, [hashA, hashB]);
   }
 
   close(): void {
@@ -287,6 +294,13 @@ export class V1Session implements WsV1MatchPort {
       case 'match:postgame:guess': {
         const result = this.lifecycle.submitGuess(participantId, message.payload.guess, nowMs);
         this.sendEvent(participantId, 'match:postgame:guess:ack', { accepted: result.submitted > 0 });
+        const state = this.lifecycle.getState();
+        if (result.submitted >= state.participants.length && state.phase === 'postgame_guess') {
+          const revealPayload = this.lifecycle.reveal(nowMs);
+          for (const attachment of [...this.attachments.values()]) {
+            this.sendEvent(attachment.participantId, 'match:postgame:reveal', revealPayload);
+          }
+        }
         return;
       }
     }
@@ -409,6 +423,19 @@ export class V1Session implements WsV1MatchPort {
       this.sendItemAck(participantId, result);
       return;
     }
+    const anchor = this.mechanics.getCurrentManifest()?.anchors.find((candidate) => candidate.anchorId === anchorId);
+    if (anchor?.kind === 'evacuation_zone') {
+      const player = this.mechanics.getPlayer(participantId);
+      if (player?.inventory.activeSlot.kind !== 'syringe' || player.inventory.activeSlot.syringeId !== itemId) {
+        throw new V1CommandRejected('syringe_not_held');
+      }
+      const delivery = this.mechanics.deliverCleanSyringe(itemId, nowMs);
+      if (delivery.outcome !== 'delivered') {
+        throw new V1CommandRejected(delivery.reason ?? 'delivery_rejected');
+      }
+      this.sendItemAck(participantId, { outcome: 'inserted', itemId });
+      return;
+    }
     const result = this.mechanics.insertTaskItem(participantId, anchorId, itemId, nowMs);
     if (!result.ok) throw new V1CommandRejected(result.reason ?? 'insert_rejected');
     this.sendItemAck(participantId, { outcome: 'inserted', itemId });
@@ -503,19 +530,19 @@ export class V1Session implements WsV1MatchPort {
     this.sendEvent(participantId, 'scene:hold:result', { anchorId: hold.anchorId, outcome });
   }
 
-  private publishAll(nowMs: number): void {
+  private publishAll(nowMs: number, precomputedHash?: readonly [number, number]): void {
     if (this.attachments.size > 0) {
       const shared = this.buildSharedPublishState();
       for (const attachment of [...this.attachments.values()]) {
         this.publishParticipant(attachment, nowMs, shared);
       }
     }
-    this.markPublished(nowMs);
+    this.markPublished(nowMs, precomputedHash);
   }
 
   /** Отметка факта публикации: базовый хеш состояния и время последней рассылки. */
-  private markPublished(nowMs: number): void {
-    const [hashA, hashB] = this.computeStateHash();
+  private markPublished(nowMs: number, precomputedHash?: readonly [number, number]): void {
+    const [hashA, hashB] = precomputedHash ?? this.computeStateHash();
     this.hasPublishedState = true;
     this.lastPublishedHashA = hashA;
     this.lastPublishedHashB = hashB;
@@ -584,9 +611,13 @@ export class V1Session implements WsV1MatchPort {
       mixInt(player.symptomsActive ? 1 : 0);
       mixSlot(player.inventory.activeSlot, mixStr);
       mixSlot(player.inventory.hiddenSlot, mixStr);
-      const flags = this.perception.getFlags(player.participantId);
-      mixInt(flags.length);
-      for (const flag of flags) mixStr(flag.distortionId);
+      const labels = this.perception.getAnchorLabels(player.participantId);
+      const labelKeys = Object.keys(labels);
+      mixInt(labelKeys.length);
+      for (const key of labelKeys) {
+        mixStr(key);
+        mixStr(labels[key]!);
+      }
     }
 
     mixInt(world.transfers.size);
@@ -599,7 +630,7 @@ export class V1Session implements WsV1MatchPort {
     mixStr(world.generator.status);
     mixInt(world.terminalLog.length);
     mixInt(world.completedTaskIds.size);
-    mixInt(this.scanCompletions.length);
+    mixInt(this.scanSeq);
 
     return [hA | 0, hB | 0];
   }
@@ -640,6 +671,19 @@ export class V1Session implements WsV1MatchPort {
    * Общая (публичная) часть рассылки: строится и сериализуется один раз на тик
    * до цикла по получателям, вместо N повторных `buildPublicView` + `JSON.stringify`.
    */
+  /** Готовые подписи якорей этажа для участника (одинаковая форма карты у всех игроков). */
+  private buildAnchorLabelsFor(participantId: ParticipantId): Readonly<Record<string, string>> {
+    const labels: Record<string, string> = {};
+    for (const anchor of this.cachedAnchors) {
+      if (anchor.label !== undefined) labels[anchor.anchorId] = anchor.label;
+    }
+    const overrides = this.perception.getAnchorLabels(participantId);
+    for (const [anchorId, label] of Object.entries(overrides)) {
+      labels[anchorId] = label;
+    }
+    return labels;
+  }
+
   private buildSharedPublishState() {
     const matchState = this.lifecycle.getState();
     const world = this.mechanics.getWorldState();
@@ -672,7 +716,7 @@ export class V1Session implements WsV1MatchPort {
         participant.status === 'active'
           ? {
               ...buildPlayerView(world, matchState, participantId, {
-                distortions: this.perception.getFlags(participantId),
+                anchorLabels: this.buildAnchorLabelsFor(participantId),
                 scanResults: this.scanCompletions,
               }),
               hold: this.ownHold(participantId),

@@ -336,14 +336,14 @@ describe('A5 real WebSocket: персональный v1-канал и прив�
     const carrierClient = await connect('player-two');
     const traitorClient = await connect('player-three');
 
-    // Носитель читает терминал: сервер выдаёт ему приватный флаг искажения.
+    // Носитель читает терминал: сводка приходит, но сырые флаги искажений не утекают в playerView.
     carrierClient.sendV1('scene:terminal:read', { zoneId: 'zone-lab' });
-    await carrierClient.waitForV1('scene:terminal:summary');
-    const carrierWithFlag = await carrierClient.waitForV1(
-      'match:v1:state',
-      (message) => (message.payload.playerView?.distortions.length ?? 0) > 0,
+    const carrierSummary = await carrierClient.waitForV1('scene:terminal:summary');
+    const carrierWithFlag = await carrierClient.waitForV1('match:v1:state');
+    expect(carrierSummary.payload.zoneId).toBe('zone-lab');
+    expect(JSON.stringify(carrierWithFlag.payload.playerView)).not.toMatch(
+      /distortions|terminal_data_shift|actualAction/,
     );
-    expect(carrierWithFlag.payload.playerView?.distortions[0]?.kind).toBe('terminal_data_shift');
 
     // Предатель знает свою роль — значит проверка на утечку роли не vacuous.
     const traitorState = await traitorClient.waitForV1(
@@ -437,5 +437,20 @@ describe('A5 real WebSocket: персональный v1-канал и прив�
     });
     const holdState = await civilianClient.waitForV1('scene:hold:state');
     expect(holdState.payload.accepted).toBe(true);
+  });
+
+  it('ограничивает частоту v1-команд (rate limit) и возвращает RATE_LIMITED', async () => {
+    const civilianClient = await connect('player-one');
+
+    // Шлём пачку v1-команд, превышающую лимит inputRatePerSecond (30/s по умолчанию).
+    for (let i = 0; i < 100; i += 1) {
+      civilianClient.sendV1('scene:terminal:read', { zoneId: 'zone-lab' });
+    }
+    const rateLimited = await civilianClient.waitForV1(
+      'match:v1:error',
+      (message) => message.payload.code === 'RATE_LIMITED',
+    );
+    expect(rateLimited.payload.code).toBe('RATE_LIMITED');
+    expect(rateLimited.payload.retryable).toBe(true);
   });
 });

@@ -6,7 +6,6 @@ import { MatchId, ParticipantId } from '../ids.js';
 import { V1AirlockStateSchema, V1MatchPhaseSchema, V1MatchResultSchema, V1TimelineEventSchema } from './v1-match.js';
 import { V1TerminalSummarySchema } from './v1-devices.js';
 import { V1ActiveSlotSchema, V1HiddenSlotSchema, V1ItemTransferStateSchema } from './v1-inventory.js';
-import { PerceptionDistortionFlagSchema } from './v1-perception.js';
 import { V1DetectiveScanResultSchema, V1RoleSchema } from './v1-roles.js';
 
 /**
@@ -77,7 +76,7 @@ export const V1PlayerViewSchema = z
     activeSlot: V1ActiveSlotSchema,
     hiddenSlot: V1HiddenSlotSchema,
     symptomsActive: z.boolean(),
-    distortions: z.array(PerceptionDistortionFlagSchema).max(16),
+    anchorLabels: z.record(z.string().min(1).max(60), z.string().min(1).max(120)),
     scanResults: z.array(V1DetectiveScanResultSchema).max(32),
   })
   .strict();

@@ -82,7 +82,7 @@ export interface V1MechanicsConfig {
 export interface V1MechanicsPlayer {
   readonly participantId: ParticipantId;
   readonly role: V1Role;
-  readonly status: 'active' | 'observer';
+  status: 'active' | 'observer';
   position: V1WorldPosition;
   inventory: V1Inventory;
   /** Осознаёт ли игрок свою роль (асимметричная амнезия). */

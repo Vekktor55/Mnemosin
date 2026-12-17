@@ -1,11 +1,9 @@
 import {
-  PerceptionDistortionFlagSchema,
   V1ActiveSlotSchema,
   V1DetectiveScanResultSchema,
   V1HiddenSlotSchema,
   V1TerminalSummarySchema,
   type ParticipantId,
-  type PerceptionDistortionFlag,
   type V1ActiveSlot,
   type V1DetectiveScanResult,
   type V1HiddenSlot,
@@ -107,8 +105,8 @@ export interface V1PlayerView {
   readonly hiddenSlot: V1HiddenSlot;
   /** Свой статус симптомов (проявляются только после задержки). */
   readonly symptomsActive: boolean;
-  /** Свои активные флаги искажений (у остальных игроков — пусто). */
-  readonly distortions: readonly PerceptionDistortionFlag[];
+  /** Готовые подписи якорей для UI игрока (без раскрытия скрытых серверных флагов). */
+  readonly anchorLabels: Readonly<Record<string, string>>;
   /** Свои приватные результаты проверок Детектива. */
   readonly scanResults: readonly V1DetectiveScanResult[];
 }
@@ -134,8 +132,8 @@ export interface V1PublicViewOptions {
 
 /** Опции построения приватной проекции игрока. */
 export interface V1PlayerViewOptions {
-  /** Приватные флаги искажений, адресованные этому игроку. */
-  readonly distortions?: readonly PerceptionDistortionFlag[];
+  /** Готовые подписи якорей для UI игрока (например, подмена подписи генератора Носителю). */
+  readonly anchorLabels?: Readonly<Record<string, string>>;
   /** Приватные результаты проверок Детектива. */
   readonly scanResults?: readonly V1ScanCompletion[];
 }
@@ -180,7 +178,7 @@ export function buildPublicView(
     },
     terminal: terminal === null ? null : V1TerminalSummarySchema.parse(terminal),
     result: matchState.result,
-    timeline: matchState.phase === 'postgame_reveal' ? [...matchState.timeline] : [],
+    timeline: matchState.phase === 'postgame_reveal' ? matchState.timeline.slice(-6) : [],
   };
 }
 
@@ -202,9 +200,12 @@ export function buildPlayerView(
 
   const revealed = matchState.phase === 'postgame_reveal';
   const roleKnown = player.roleKnown || revealed;
-  const distortions = (options?.distortions ?? [])
-    .filter((flag) => flag.targetParticipantId === participantId)
-    .map((flag) => PerceptionDistortionFlagSchema.parse(flag));
+  const anchorLabels: Record<string, string> = {};
+  if (options?.anchorLabels !== undefined) {
+    for (const [anchorId, label] of Object.entries(options.anchorLabels)) {
+      anchorLabels[anchorId] = label;
+    }
+  }
   const scanResults = (options?.scanResults ?? [])
     .filter((completion) => completion.detectiveParticipantId === participantId)
     .map((completion) => V1DetectiveScanResultSchema.parse(completion.result));
@@ -217,7 +218,7 @@ export function buildPlayerView(
     activeSlot: V1ActiveSlotSchema.parse(player.inventory.activeSlot),
     hiddenSlot: V1HiddenSlotSchema.parse(player.inventory.hiddenSlot),
     symptomsActive: player.symptomsActive,
-    distortions,
+    anchorLabels,
     scanResults,
   };
 }

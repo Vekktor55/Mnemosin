@@ -137,13 +137,20 @@ describe('искажения v1: подмена смысла действия (2
     expect(world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-trash-bin')).toBeNull();
   });
 
-  it('формирует приватный флаг action_label_substitution только Носителю', () => {
+  it('getHoldLabel чист (без побочных эффектов), а startHold фиксирует приватный флаг action_label_substitution только Носителю', () => {
     const world = buildPerceptionWorld();
     const [carrier, , , , civilian] = world.ids;
     world.lifecycle.start(1_000);
     world.mechanics.startFloor(2, 1_000);
-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
 
+    // Чтение подписи не мутирует флаги искажений.
+    expect(world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator')).toBe(
+      'Сброс перегрузки генератора',
+    );
+    expect(world.perception.getFlags(carrier!)).toHaveLength(0);
+
+    // Реальный старт удержания фиксирует флаг только Носителю.
+    world.mechanics.startHold(carrier!, 'anchor-generator', 'repair_generator', 2_000);
     const flags = world.perception.getFlags(carrier!);
     expect(flags).toHaveLength(1);
     expect(flags[0]?.kind).toBe('action_label_substitution');
@@ -151,13 +158,14 @@ describe('искажения v1: подмена смысла действия (2
     expect(JSON.stringify(flags)).not.toMatch(/playerName|displayName/);
   });
 
-  it('не дублирует флаг при повторных запросах подписи', () => {
+  it('не дублирует флаг при повторных удержаниях на том же этаже', () => {
     const world = buildPerceptionWorld();
     const [carrier] = world.ids;
     world.lifecycle.start(1_000);
     world.mechanics.startFloor(2, 1_000);
-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
+    world.mechanics.startHold(carrier!, 'anchor-generator', 'repair_generator', 2_000);
+    world.mechanics.cancelHold(carrier!);
+    world.mechanics.startHold(carrier!, 'anchor-generator', 'repair_generator', 3_000);
     expect(world.perception.getFlags(carrier!)).toHaveLength(1);
   });
 

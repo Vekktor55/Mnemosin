@@ -610,7 +610,9 @@ export function setCollisionWorld(world: ClientCollisionWorld): void {
 export function updatePortalState(portalId: string, state: PortalState): void {
   const world = currentWorld;
   if (world === null) return;
-  const portal = world.portals.find((candidate) => candidate.portalId === portalId);
+  const portal = world.portals.find(
+    (candidate) => candidate.portalId === portalId || candidate.stateObjectId === portalId,
+  );
   if (portal === undefined) return;
   portal.state = state;
   setCollisionWorld(world);

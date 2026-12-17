@@ -245,7 +245,6 @@ export class PixiRenderer {
   // Визуальные данные этажа (Трек B): фон-текстура и прозрачные южные стены.
   private floorVisuals: FloorVisualsPayload | null = null;
   private backgroundSprite: Sprite | null = null;
-  private occlusionLayer: Container | null = null;
   private readonly occlusionSprites = new Map<
     string,
     { readonly sprite: Sprite; readonly wall: FloorOcclusionWall; alpha: number }
@@ -465,7 +464,7 @@ export class PixiRenderer {
         entry.radius = radius;
       }
       entry.marker.position.set(...this.toPositionArgs(this.projection.worldToScreen(object.position)));
-      entry.marker.zIndex = this.sortKey(object.position) + 0.5;
+      entry.marker.zIndex = Math.round(this.sortKey(object.position) * 100);
     }
     for (const [objectId, entry] of this.sceneObjectSprites) {
       if (!this.activeSceneObjectIds.has(objectId)) {
@@ -708,7 +707,7 @@ export class PixiRenderer {
     this.charAoSource = null;
     this.lastRenderAt = 0;
     this.elapsedSec = 0;
-    this.app?.destroy(true, { children: true, texture: true });
+    this.app?.destroy(true, { children: true, texture: false });
     this.app = null;
     this.world = null;
   }
@@ -2001,9 +2000,11 @@ export class PixiRenderer {
       }
     }
 
-    // 4. Слой южных стен — в общем контейнере с игроками для правильной Y-сортировки.
+    // 4. Южные стены добавляются напрямую в this.world (без промежуточного контейнера),
+    // чтобы их zIndex (Math.round(sortY * 100) + 1) реально сортировался с игроками.
     this.clearOcclusionLayer();
     if (visuals.occlusionWalls.length > 0 && this.world !== null) {
+<<<<<<< ours
       const layer = new Container();
       // Не задаём layer.zIndex — стены и игроки будут в одном контейнере с sortableChildren = true
       // zIndex будет вычисляться динамически на каждом кадре через computeWallSortY
@@ -2015,6 +2016,11 @@ export class PixiRenderer {
       for (let i = 0; i < visuals.occlusionWalls.length; i += 1) {
         const wall = visuals.occlusionWalls[i]!;
         const texture = wallTextures[i]!;
+=======
+      const referenceX = this.ownPlayerPosition?.x ?? 0;
+      for (const wall of visuals.occlusionWalls) {
+        const texture = (await Assets.load(wall.texture)) as Texture;
+>>>>>>> theirs
         texture.source.scaleMode = 'nearest';
         texture.source.update();
         const sprite = new Sprite(texture);
@@ -2027,7 +2033,8 @@ export class PixiRenderer {
         if (wall.width !== undefined) sprite.width = wall.width;
         if (wall.height !== undefined) sprite.height = wall.height;
         sprite.alpha = 1;
-        layer.addChild(sprite);
+        sprite.zIndex = Math.round(computeWallSortY(wall.triggerRects, referenceX) * 100) + 1;
+        this.world.addChild(sprite);
         this.occlusionSprites.set(wall.roomId, { sprite, wall, alpha: 1 });
       }
       this.occlusionWalls = visuals.occlusionWalls.slice();
@@ -2073,8 +2080,6 @@ export class PixiRenderer {
     this.lastOcclusionPlayerX = Number.NaN;
     this.lastOcclusionPlayerY = Number.NaN;
     this.occlusionSettled = false;
-    this.occlusionLayer?.destroy({ children: true });
-    this.occlusionLayer = null;
   }
 
   /**

@@ -118,21 +118,21 @@ describe('проекции v1: приватный слой игрока', () => 
     expect(JSON.stringify(view)).not.toMatch(/item-1/);
   });
 
-  it('показывает свои флаги искажений и не чужие', () => {
+  it('скрывает сырые флаги искажений и передаёт готовые anchorLabels без утечки роли', () => {
     const world = buildPerceptionWorld();
     const [carrier, , , , civilian] = world.ids;
     world.lifecycle.start(1_000);
     world.mechanics.startFloor(2, 1_000);
-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
 
     const carrierView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), carrier!, {
-      distortions: world.perception.getFlags(carrier!),
+      anchorLabels: world.perception.getAnchorLabels(carrier!),
     });
     const civilianView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), civilian!, {
-      distortions: world.perception.getFlags(carrier!),
+      anchorLabels: { 'anchor-generator': 'Ремонт генератора' },
     });
-    expect(carrierView.distortions).toHaveLength(1);
-    expect(civilianView.distortions).toHaveLength(0);
+    expect('distortions' in carrierView).toBe(false);
+    expect(carrierView.anchorLabels['anchor-generator']).toBe('Сброс перегрузки генератора');
+    expect(civilianView.anchorLabels['anchor-generator']).toBe('Ремонт генератора');
   });
 
   it('показывает только свои результаты проверок Детектива', () => {

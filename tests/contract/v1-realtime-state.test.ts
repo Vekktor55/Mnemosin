@@ -49,7 +49,7 @@ const PLAYER_VIEW = {
   activeSlot: { kind: 'empty' },
   hiddenSlot: { kind: 'empty' },
   symptomsActive: false,
-  distortions: [],
+  anchorLabels: {},
   scanResults: [],
   hold: null,
   scan: null,

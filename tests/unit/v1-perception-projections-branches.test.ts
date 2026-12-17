@@ -255,12 +255,10 @@ describe('границы движка искажений', () => {
 
     world.mechanics.startFloor(2, 1_000);
     const labelFilter = createHoldLabelFilter(state, () => world.perception.context(), TEST_PERCEPTION_CONFIG, nextId);
-    labelFilter('repair_generator', carrier!, 'anchor-generator');
+    expect(labelFilter('repair_generator', carrier!, 'anchor-generator')).toBe('Сброс перегрузки генератора');
 
-    world.mechanics.startFloor(3, 1_000);
-    labelFilter('repair_generator', carrier!, 'anchor-generator');
-
-    expect(state.flagsByParticipant.get(carrier!)).toHaveLength(3);
+    // createHoldLabelFilter чист (без побочных эффектов): флаги не добавляются при чтении подписи.
+    expect(state.flagsByParticipant.get(carrier!)).toHaveLength(1);
   });
 });
 

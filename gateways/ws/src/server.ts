@@ -66,6 +66,7 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
     relatedMessageId?: MessageId,
   ): void {
     if (record.socket.readyState !== 1) return;
+    if (isBackpressured(record.socket.bufferedAmount, deps.limits.maxBufferedBytes)) return;
     const message = V1ServerEnvelopeSchema.parse({
       protocolVersion: 'v1',
       schemaVersion: 1,
@@ -91,18 +92,6 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
       sendError(record, 'PROTOCOL_INVALID_JSON', 'protocol.invalid_json', false);
       return;
     }
-    const parsed = WsClientEnvelopeSchema.safeParse(json);
-    if (parsed.success) {
-      await routeWsMessage(record, parsed.data, {
-        runtime: deps.hot.runtime,
-        replication,
-        now,
-        inputRatePerSecond: deps.limits.inputRatePerSecond,
-        sendError,
-      });
-      return;
-    }
-
     const messageType =
       typeof json === 'object' && json !== null && 'type' in json && typeof json.type === 'string'
         ? json.type
@@ -111,6 +100,16 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
     if (isV1Command && deps.v1 !== undefined) {
       if (record.state !== 'ready') {
         sendV1Error(record, 'CONNECTION_NOT_READY', 'connection.not_ready', false);
+        return;
+      }
+      const currentNow = now();
+      if (currentNow - record.rateWindowStartedAt >= 1_000) {
+        record.rateWindowStartedAt = currentNow;
+        record.inputCount = 0;
+      }
+      record.inputCount += 1;
+      if (record.inputCount > deps.limits.inputRatePerSecond) {
+        sendV1Error(record, 'RATE_LIMITED', 'v1.rate_limited', true);
         return;
       }
       const v1Parsed = V1ClientEnvelopeSchema.safeParse(json);
@@ -128,7 +127,19 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
         );
         return;
       }
-      deps.v1.receive(record.context.actorId, v1Parsed.data, now());
+      deps.v1.receive(record.context.actorId, v1Parsed.data, currentNow);
+      return;
+    }
+
+    const parsed = WsClientEnvelopeSchema.safeParse(json);
+    if (parsed.success) {
+      await routeWsMessage(record, parsed.data, {
+        runtime: deps.hot.runtime,
+        replication,
+        now,
+        inputRatePerSecond: deps.limits.inputRatePerSecond,
+        sendError,
+      });
       return;
     }
 

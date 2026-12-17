@@ -43,7 +43,7 @@ describe('A4: искажения Носителя и проекции', () => {
     expect(world.perception.getFlags(traitor!)).toHaveLength(0);
   });
 
-  it('этаж 1: приватная проекция Носителя содержит его флаг, чужие — нет', () => {
+  it('этаж 1: приватная проекция Носителя не раскрывает внутренние флаги искажений клиенту', () => {
     const world = buildPerceptionWorld();
     const [carrier, , , , civilian] = world.ids;
     world.lifecycle.start(1_000);
@@ -51,14 +51,15 @@ describe('A4: искажения Носителя и проекции', () => {
     world.mechanics.readTerminal(carrier!, 'zone-hall', 1_000);
 
     const carrierView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), carrier!, {
-      distortions: world.perception.getFlags(carrier!),
+      anchorLabels: world.perception.getAnchorLabels(carrier!),
     });
     const civilianView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), civilian!, {
-      distortions: world.perception.getFlags(carrier!),
+      anchorLabels: world.perception.getAnchorLabels(civilian!),
     });
-    expect(carrierView.distortions).toHaveLength(1);
-    expect(civilianView.distortions).toHaveLength(0);
-    expect(JSON.stringify(civilianView)).not.toMatch(/terminal_data_shift/);
+    expect('distortions' in carrierView).toBe(false);
+    expect('distortions' in civilianView).toBe(false);
+    expect(JSON.stringify(carrierView)).not.toMatch(/terminal_data_shift|action_label_substitution|actualAction/);
+    expect(JSON.stringify(civilianView)).not.toMatch(/terminal_data_shift|action_label_substitution|actualAction/);
   });
 
   it('этаж 2: Носитель видит подменённую подпись, сервер реально отключает питание', () => {

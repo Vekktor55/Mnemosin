@@ -213,7 +213,20 @@ export class V1Mechanics {
   startFloor(floorIndex: number, nowMs: number): void {
     this.world.currentFloorIndex = floorIndex;
     this.world.contaminationsThisFloor = 0;
+    this.world.holds.clear();
+    this.world.scans.clear();
+    this.world.transfers.clear();
+    this.world.completedTaskIds.clear();
+    this.world.taskRuntime.clear();
+
+    const manifest = this.manifestForFloor(floorIndex);
+    this.world.generator.anchorId =
+      manifest?.anchors.find((anchor) => anchor.kind === 'generator')?.anchorId ?? 'generator';
+    this.world.purifier.anchorId =
+      manifest?.anchors.find((anchor) => anchor.kind === 'purifier')?.anchorId ?? 'purifier';
+
     resetScanCountersForFloor(this.world);
+    this.syncParticipantStatuses();
     for (const player of this.world.players.values()) {
       advanceRoleAwareness(player, floorIndex);
     }
@@ -233,6 +246,7 @@ export class V1Mechanics {
   tick(nowMs: number): void {
     const elapsedMs = Math.max(0, nowMs - this.lastTickMs);
     this.lastTickMs = nowMs;
+    this.syncParticipantStatuses();
     this.syncIssuedSyringes();
 
     tickGeneratorCooldown(this.world, elapsedMs);
@@ -241,7 +255,7 @@ export class V1Mechanics {
 
     const purifier = tickPurifier(this.world, elapsedMs, this.powerAvailable());
     if (purifier.completed) {
-      this.appendTerminal('purifier_completed', 'Очистка шприца завершена', nowMs);
+      this.appendTerminal('purifier_completed', 'Очистка шприца завершена', nowMs, this.world.purifier.anchorId);
       this.reportTimeline('purifier_completed', 'Шприц очищен', nowMs);
     }
     tickSyringeSymptoms(this.world, nowMs);
@@ -422,7 +436,10 @@ export class V1Mechanics {
     const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
     if (!availability.ok) return availability;
     const result = submitKeypadSequence(this.world, participantId, task, sequence, nowMs);
-    if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
+    if (result.ok) {
+      this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, task.anchorId);
+      this.checkFloorTasksCompleted(nowMs);
+    }
     return result;
   }
 
@@ -441,7 +458,10 @@ export class V1Mechanics {
     const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
     if (!availability.ok) return availability;
     const result = readAnchor(this.world, participantId, manifest, anchorId, nowMs);
-    if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
+    if (result.ok) {
+      this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, anchorId);
+      this.checkFloorTasksCompleted(nowMs);
+    }
     return result;
   }
 
@@ -462,7 +482,10 @@ export class V1Mechanics {
     const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
     if (!availability.ok) return availability;
     const result = insertTaskItem(this.world, participantId, manifest, anchorId, itemId, nowMs);
-    if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
+    if (result.ok) {
+      this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, anchorId);
+      this.checkFloorTasksCompleted(nowMs);
+    }
     return result;
   }
 
@@ -594,7 +617,7 @@ export class V1Mechanics {
     });
     if (custom !== undefined && custom.handled) {
       if (custom.terminalEventKind !== undefined && custom.terminalSummary !== undefined) {
-        this.appendTerminal(custom.terminalEventKind, custom.terminalSummary, nowMs);
+        this.appendTerminal(custom.terminalEventKind, custom.terminalSummary, nowMs, hold.anchorId);
       }
       if (custom.timelineKind !== undefined && custom.timelineSummary !== undefined) {
         this.reportTimeline(custom.timelineKind, custom.timelineSummary, nowMs);
@@ -605,13 +628,13 @@ export class V1Mechanics {
     switch (hold.holdKind) {
       case 'repair_generator': {
         const result = repairGenerator(this.world, hold.participantId, nowMs, this.config.generatorSabotageCooldownMs);
-        if (result.ok) this.appendTerminal('power_restored', 'Питание восстановлено', nowMs);
+        if (result.ok) this.appendTerminal('power_restored', 'Питание восстановлено', nowMs, hold.anchorId);
         return;
       }
       case 'sabotage_generator': {
         const result = sabotageGenerator(this.world, hold.participantId, nowMs);
         if (result.ok) {
-          this.appendTerminal('generator_sabotage', 'Отключено питание генератора', nowMs);
+          this.appendTerminal('generator_sabotage', 'Отключено питание генератора', nowMs, hold.anchorId);
           this.reportTimeline('generator_sabotaged', 'Отключено питание генератора', nowMs);
         }
         return;
@@ -641,7 +664,7 @@ export class V1Mechanics {
         const result = contaminateSyringe(this.world, hold.participantId, syringeId, nowMs, this.config);
         if (result.ok) {
           this.lifecycle.setHiddenEvidence(hold.participantId, true, nowMs);
-          this.reportTimeline('syringe_contaminated', 'Шприц заражён', nowMs);
+          this.lifecycle.reportSyringeContaminated(nowMs);
         }
         return;
       }
@@ -656,7 +679,8 @@ export class V1Mechanics {
         if (task === null) return;
         startTaskHold(this.world, hold.participantId, task);
         completeTask(this.world, task, nowMs);
-        this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
+        this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, hold.anchorId);
+        this.checkFloorTasksCompleted(nowMs);
         return;
       }
     }
@@ -793,10 +817,42 @@ export class V1Mechanics {
     return zone?.zoneId ?? anchorId;
   }
 
-  private appendTerminal(eventKind: V1TerminalEventKind, summary: string, nowMs: number): void {
+  private appendTerminal(eventKind: V1TerminalEventKind, summary: string, nowMs: number, anchorId?: string): void {
     const manifest = this.getCurrentManifest();
-    const zoneId = manifest?.zones[0]?.zoneId ?? 'unknown';
+    const zoneId = anchorId !== undefined ? this.zoneIdForAnchor(anchorId) : (manifest?.zones[0]?.zoneId ?? 'unknown');
     appendTerminalEvent(this.world, eventKind, zoneId, summary, nowMs);
+  }
+
+  /** Синхронизирует статус участников (active/observer) с автоматом цикла матча. */
+  private syncParticipantStatuses(): void {
+    const matchParticipants = this.lifecycle.getState().participants;
+    for (const participant of matchParticipants) {
+      const player = this.world.players.get(participant.participantId);
+      if (player === undefined || player.status === participant.status) continue;
+      player.status = participant.status;
+      if (participant.status === 'observer') {
+        this.world.holds.delete(participant.participantId);
+        for (const scan of this.world.scans.values()) {
+          if (
+            scan.detectiveParticipantId === participant.participantId ||
+            scan.targetParticipantId === participant.participantId
+          ) {
+            scan.cancelled = true;
+          }
+        }
+      }
+    }
+  }
+
+  /** Если все задачи текущего этажа выполнены — переводит матч в эвакуацию. */
+  private checkFloorTasksCompleted(nowMs: number): void {
+    const manifest = this.getCurrentManifest();
+    if (manifest === null || manifest.tasks.length === 0) return;
+    if (this.lifecycle.getState().phase !== 'floor_active') return;
+    const allDone = manifest.tasks.every((task) => this.world.completedTaskIds.has(task.taskId));
+    if (allDone) {
+      this.lifecycle.completeFloor(nowMs);
+    }
   }
 
   /** Событие хронологии матча (публично раскрывается только в postgame_reveal). */

@@ -520,11 +520,15 @@ describe('V1MatchLifecycle — двухшаговый финал', () => {
     expectAppError(() => lifecycle.reveal(4_000), 'CONFLICT');
   });
 
-  it('fail-closed: хронология короче 4 событий не публикуется', () => {
+  it('публикует короткую хронологию (< 4 событий) при раннем завершении матча без выброса исключения', () => {
     const lifecycle = createLifecycle(3);
     lifecycle.start(0);
     lifecycle.reportGoalUnreachable(1_000);
-    expectAppError(() => lifecycle.reveal(2_000), 'CONFLICT');
+    lifecycle.reveal(2_000);
+    const state = lifecycle.getState();
+    expect(state.phase).toBe('postgame_reveal');
+    expect(state.timeline.length).toBeGreaterThan(0);
+    expect(state.timeline.length).toBeLessThan(4);
   });
 });
 
