@@ -20,15 +20,15 @@
  * Именно это и устранено: `connection:client-ready` уходит из `markClientReady()`
  * после подписки и готовности renderer.
  */
-import {
+import type {
   InputStreamId,
   InputSequence,
-  type MovementInput,
-  type PlayerSceneEntity,
-  type SceneDeltaPayload,
-  type SceneKeyframePayload,
-  type SceneObject,
-  type SceneInputAckMessage,
+  MovementInput,
+  PlayerSceneEntity,
+  SceneDeltaPayload,
+  SceneKeyframePayload,
+  SceneObject,
+  SceneInputAckMessage,
 } from '@mnemosin/contracts';
 
 import { KeyboardInputController } from './movement/input.js';
@@ -43,7 +43,7 @@ import type {
   GameWorldResyncReason,
   GameWorldWsPort,
 } from './ports.js';
-import { setGameHud, setPlayerPosition } from '../stores/game.js';
+import { setGameHud } from '../stores/game.js';
 import { loadFloorVisuals } from './room/floor-visuals.js';
 import { setCollisionWorld, updatePortalState } from './collision.js';
 
@@ -51,6 +51,7 @@ import { setCollisionWorld, updatePortalState } from './collision.js';
 const PROTOTYPE_INTERPOLATION_DELAY_MS = 100;
 const PROTOTYPE_EXTRAPOLATION_LIMIT_MS = 100;
 const PROTOTYPE_INTERPOLATION_BUFFER_SIZE = 32;
+const INPUT_SEND_INTERVAL_MS = 50;
 const MAX_FRAME_DT_SECONDS = 0.1;
 const HUD_UPDATE_INTERVAL_MS = 250;
 /**
@@ -96,18 +97,11 @@ export class GameWorld {
   private readonly lastRemotePositions = new Map<string, { x: number; y: number }>();
   private readonly sceneObjects = new Map<string, SceneObject>();
   private serverClockOffsetMs = 0;
-<<<<<<< ours
-  /** Сколько тиков продублировать стоп-пакет `{0, 0}` после отпускания клавиш. */
-  private pendingStopRepeats = 0;
-  /** Флаг, что на текущий фиксированный шаг input уже был отправлен из onDirectionChange(). */
-  private sentInputForPendingStep = false;
-=======
   private hasServerClockOffset = false;
   private lastInputSentAt = Number.NEGATIVE_INFINITY;
   private pendingDirectionChange = false;
   private disposed = false;
   private inputSendTimer: ReturnType<typeof setInterval> | null = null;
->>>>>>> theirs
   private frameHandle: number | null = null;
   private lastFrameAt = 0;
   private lastFrameTimeMs = 0;
@@ -115,16 +109,6 @@ export class GameWorld {
   private inputChangedAt: number | null = null;
   private lastInputToVisualMs = 0;
   private lastHudAt = 0;
-  /** Кэш размеров viewport (обновляется через ResizeObserver — без forced reflow в rAF). */
-  private readonly viewportSize = { width: 0, height: 0 };
-  private resizeObserver: ResizeObserver | null = null;
-  /** Кэш branded InputStreamId на текущее соединение (без Zod-парсинга 20 раз/сек). */
-  private cachedInputStreamIdRaw: string | null = null;
-  private cachedInputStreamIdParsed: ReturnType<typeof InputStreamId.parse> | null = null;
-  /** Привязанный коллбэк фиксированного шага симуляции (без замыкания на каждый кадр). */
-  private readonly boundFixedSimulationStep = (): void => {
-    this.onFixedSimulationStep();
-  };
 
   /** Unsubscribe-хэндлы всех ws.on(...): снимаются в destroy() (без утечек). */
   private readonly unsubscribes: (() => void)[] = [];
@@ -203,24 +187,9 @@ export class GameWorld {
     if (this.disposed) return;
 
     this.rendererReady = true;
-    this.syncViewportSize();
-    if (typeof ResizeObserver !== 'undefined' && typeof Element !== 'undefined' && this.parent instanceof Element) {
-      this.resizeObserver = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (entry !== undefined) {
-          this.viewportSize.width = entry.contentRect.width;
-          this.viewportSize.height = entry.contentRect.height;
-        } else {
-          this.syncViewportSize();
-        }
-      });
-      this.resizeObserver.observe(this.parent);
-    }
     this.flushPendingKeyframe();
     this.markClientReady();
 
-<<<<<<< ours
-=======
     this.inputSendTimer = setInterval(() => {
       const direction = this.input.current();
       if (direction.directionX !== 0 || direction.directionY !== 0 || this.pendingDirectionChange) {
@@ -229,7 +198,6 @@ export class GameWorld {
       }
     }, INPUT_SEND_INTERVAL_MS);
 
->>>>>>> theirs
     this.lastFrameAt = performance.now();
     this.lastHudAt = this.lastFrameAt;
     const loop = (now: number): void => {
@@ -248,19 +216,14 @@ export class GameWorld {
     this.lastInputSentAt = Number.NEGATIVE_INFINITY;
     if (this.frameHandle !== null) this.frameScheduler.cancel(this.frameHandle);
     this.frameHandle = null;
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
+    if (this.inputSendTimer !== null) clearInterval(this.inputSendTimer);
+    this.inputSendTimer = null;
     for (const unsubscribe of this.unsubscribes) unsubscribe();
     this.unsubscribes.length = 0;
     this.attached = false;
     this.input.setOnChange(null);
     this.input.detach();
     this.renderer.destroy();
-  }
-
-  private syncViewportSize(): void {
-    this.viewportSize.width = this.parent.clientWidth;
-    this.viewportSize.height = this.parent.clientHeight;
   }
 
   // ------------------------------------------------------------ ws handlers
@@ -283,7 +246,6 @@ export class GameWorld {
     this.interpolation.reset();
     this.lastRemotePositions.clear();
     this.prediction = null;
-    setPlayerPosition(0, 0, true);
     this.renderer.clearPlayers();
     // Если renderer уже готов (welcome пришёл после init) — client-ready уходит сразу.
     this.markClientReady();
@@ -360,25 +322,7 @@ export class GameWorld {
       this.doorPortalState = currentObjects.find((object) => object.portalState !== undefined)?.portalState ?? null;
     }
     if (delta.ownActorState !== undefined && this.prediction !== null) {
-      if (
-        delta.lastProcessedInputSequence !== undefined &&
-        delta.lastProcessedInputSequence > this.prediction.lastReconciledInputSequence()
-      ) {
-        this.prediction.reconcile({
-          lastProcessedInputSequence: delta.lastProcessedInputSequence,
-          authoritativePosition: delta.ownActorState.position,
-          authoritativeVelocity: delta.ownActorState.velocity,
-        });
-      } else {
-        const snap = this.prediction.snapshot();
-        const dist = Math.hypot(
-          delta.ownActorState.position.x - snap.predicted.x,
-          delta.ownActorState.position.y - snap.predicted.y,
-        );
-        if (dist > 1) {
-          this.prediction.reset(delta.ownActorState.position);
-        }
-      }
+      this.prediction.reset(delta.ownActorState.position);
     }
     this.syncServerClock(delta.serverTimeMs);
     this.lastAppliedSceneSequence = delta.sceneSequence;
@@ -440,12 +384,6 @@ export class GameWorld {
 
   private onDirectionChange(): void {
     const direction = this.input.current();
-<<<<<<< ours
-    this.inputChangedAt = performance.now();
-    this.pendingStopRepeats = direction.directionX === 0 && direction.directionY === 0 ? 2 : 0;
-    this.sentInputForPendingStep = true;
-    this.transmitInput(direction);
-=======
     const now = performance.now();
     this.inputChangedAt = now;
     if (now - this.lastInputSentAt >= INPUT_SEND_INTERVAL_MS) {
@@ -454,47 +392,17 @@ export class GameWorld {
     } else {
       this.pendingDirectionChange = true;
     }
->>>>>>> theirs
-  }
-
-  /** Отправляет input строго в фазе с фиксированным 20 Гц шагом prediction.advance(). */
-  private onFixedSimulationStep(): void {
-    if (this.sentInputForPendingStep) {
-      this.sentInputForPendingStep = false;
-      return;
-    }
-    const direction = this.input.current();
-    if (direction.directionX !== 0 || direction.directionY !== 0) {
-      this.pendingStopRepeats = 0;
-      this.transmitInput(direction);
-    } else if (this.pendingStopRepeats > 0) {
-      this.pendingStopRepeats -= 1;
-      this.transmitInput(direction);
-    }
   }
 
   private transmitInput(direction: MovementInput): void {
-    if (!this.ws.isReady()) {
-      // Даже если сокет временно не готов, локальное предсказание обязано остановиться.
-      if (direction.directionX === 0 && direction.directionY === 0) {
-        this.prediction?.setLocalDirection(direction);
-      }
-      return;
-    }
+    if (!this.ws.isReady()) return;
     const info = this.ws.getConnectionInfo();
     if (info === null || this.prediction === null) return;
-<<<<<<< ours
-    if (this.cachedInputStreamIdRaw !== info.inputStreamId || this.cachedInputStreamIdParsed === null) {
-      this.cachedInputStreamIdRaw = info.inputStreamId;
-      this.cachedInputStreamIdParsed = InputStreamId.parse(info.inputStreamId);
-    }
-=======
     this.lastInputSentAt = performance.now();
->>>>>>> theirs
     const sequence = this.prediction.onInput(direction);
     this.ws.send('scene:input', {
-      inputStreamId: this.cachedInputStreamIdParsed,
-      inputSequence: InputSequence.parse(sequence),
+      inputStreamId: info.inputStreamId as InputStreamId,
+      inputSequence: sequence as InputSequence,
       input: direction,
       clientSentAt: Date.now(),
     });
@@ -503,31 +411,22 @@ export class GameWorld {
   // ----------------------------------------------------------------- render
 
   private tick(frameDtSeconds: number, now: number): void {
-    if (this.prediction !== null) this.prediction.advance(frameDtSeconds, this.boundFixedSimulationStep);
+    if (this.prediction !== null) this.prediction.advance(frameDtSeconds);
 
     const renderServerTimeMs = now + this.serverClockOffsetMs;
-    const ownPosition = this.prediction?.renderPosition() ?? null;
+    const ownPosition = this.prediction?.snapshot().predicted ?? null;
 
-    for (const participantId of this.interpolation.participantIdIterator()) {
+    for (const participantId of this.interpolation.participantIds()) {
       if (participantId === this.ownParticipantId) continue;
       const sampled = this.interpolation.sample(participantId, renderServerTimeMs);
       if (sampled !== null) {
-        const existing = this.lastRemotePositions.get(participantId);
-        if (existing !== undefined) {
-          existing.x = sampled.x;
-          existing.y = sampled.y;
-        } else {
-          this.lastRemotePositions.set(participantId, { x: sampled.x, y: sampled.y });
-        }
+        this.lastRemotePositions.set(participantId, { x: sampled.x, y: sampled.y });
         this.renderer.setPlayer(participantId, sampled, false);
       }
     }
     if (ownPosition !== null && this.ownParticipantId !== null) {
       this.renderer.setPlayer(this.ownParticipantId, ownPosition, true);
-      if (this.resizeObserver === null) {
-        this.syncViewportSize();
-      }
-      this.renderer.centerOn(ownPosition, this.viewportSize);
+      this.renderer.centerOn(ownPosition, { width: this.parent.clientWidth, height: this.parent.clientHeight });
     }
 
     this.renderer.render();
@@ -604,7 +503,7 @@ export class GameWorld {
       rttMs: this.ws.getConnectionInfo()?.lastRttMs ?? null,
       ready: this.ws.isReady(),
       myParticipantId: this.ownParticipantId,
-      playerCount: this.interpolation.participantCount() + (this.ownParticipantId !== null ? 1 : 0),
+      playerCount: this.interpolation.participantIds().length + (this.ownParticipantId !== null ? 1 : 0),
       ownX: predictionSnapshot !== null ? Number(predictionSnapshot.predicted.x.toFixed(4)) : 0,
       ownY: predictionSnapshot !== null ? Number(predictionSnapshot.predicted.y.toFixed(4)) : 0,
       authoritativeX: predictionSnapshot !== null ? Number(predictionSnapshot.authoritative.x.toFixed(4)) : 0,
@@ -617,7 +516,6 @@ export class GameWorld {
       })),
     };
     setGameHud(metrics);
-    setPlayerPosition(metrics.ownX, metrics.ownY);
     publishDebugMetrics(metrics);
   }
 }

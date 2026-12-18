@@ -1,7 +1,7 @@
 /** Server-only P05-A WebSocket gateway; browser prediction/interpolation belongs to P05-B. */
 export { registerWsGateway, type WsGatewayHandle } from './server.js';
 export { ConnectionRegistry, WsConnectionRecord } from './connection-registry.js';
-export { SceneReplicationService } from './replication.js';
+export { DELTA_KEEPALIVE_TICKS, SceneReplicationService, projectionChanges } from './replication.js';
 export { HotSchedulerSupervisor } from './scheduler-supervisor.js';
 export { SceneDeliveryQueue, coalesceSceneDeltas } from './delivery.js';
 export { buildPlayerProjection, buildObserverProjection, buildProjection } from './projections.js';

@@ -198,7 +198,7 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
           'scene:delta',
           'scene:resync',
           'scene:input-ack',
-          ...(deps.v1 === undefined ? [] : ['match:v1:state']),
+          ...(deps.v1 === undefined ? [] : ['match:v1:state', 'match:v1:floor']),
         ],
       }),
     );

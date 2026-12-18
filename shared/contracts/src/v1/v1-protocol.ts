@@ -14,7 +14,7 @@ import {
   PerceptionTerminalDataShiftPayloadSchema,
 } from './v1-perception.js';
 import { V1ProtocolCardSchema, V1TerminalSummarySchema } from './v1-devices.js';
-import { V1MatchStateEventSchema } from './v1-views.js';
+import { V1FloorGeometryEventSchema, V1MatchStateEventSchema } from './v1-views.js';
 import { WsErrorPayloadSchema } from '../transport/realtime.js';
 
 /**
@@ -324,6 +324,7 @@ export const V1ServerPayloadSchemas = {
   'scene:protocol:card': V1ProtocolCardEventSchema,
   'scene:syringe:result': V1InjectionResultEventSchema,
   'match:v1:state': V1MatchStateEventSchema,
+  'match:v1:floor': V1FloorGeometryEventSchema,
   'match:v1:error': V1MatchErrorEventSchema,
   'match:airlock:state': V1AirlockStateEventSchema,
   'match:airlock:result': V1AirlockResultEventSchema,
@@ -376,6 +377,7 @@ export const V1ServerEnvelopeSchema = z.discriminatedUnion('type', [
   v1Envelope('scene:protocol:card', V1ServerPayloadSchemas['scene:protocol:card']),
   v1Envelope('scene:syringe:result', V1ServerPayloadSchemas['scene:syringe:result']),
   v1Envelope('match:v1:state', V1ServerPayloadSchemas['match:v1:state']),
+  v1Envelope('match:v1:floor', V1ServerPayloadSchemas['match:v1:floor']),
   v1Envelope('match:v1:error', V1ServerPayloadSchemas['match:v1:error']),
   v1Envelope('match:airlock:state', V1ServerPayloadSchemas['match:airlock:state']),
   v1Envelope('match:airlock:result', V1ServerPayloadSchemas['match:airlock:result']),

@@ -102,8 +102,12 @@ export async function buildApp({
       const url = req.url ?? '';
       if (url === '/ws' || url.startsWith('/ws?')) return true;
       const path = url.split('?')[0] ?? '';
-      const lastSegment = path.slice(path.lastIndexOf('/') + 1);
-      return lastSegment.includes('.');
+      return (
+        path === '/favicon.ico' ||
+        path.startsWith('/assets/') ||
+        path.startsWith('/characters/') ||
+        path.startsWith('/rooms/')
+      );
     },
     // Заголовки x-ratelimit-* и Retry-After плагин добавляет сам.
     addHeadersOnExceeding: { 'x-ratelimit-limit': true, 'x-ratelimit-remaining': true, 'x-ratelimit-reset': true },
@@ -116,6 +120,16 @@ export async function buildApp({
       },
     }),
   });
+
+  // Единый источник ассетов 1-го этажа (`content/floors/floor-1`) без дубля в `client/public`.
+  const floor1Content = resolve(cwd, 'content/floors/floor-1');
+  if (existsSync(floor1Content)) {
+    await app.register(fastifyStatic, {
+      root: floor1Content,
+      prefix: '/rooms/floor-1/',
+      decorateReply: false,
+    });
+  }
 
   // Статика клиента (prod). В dev клиент отдаётся vite-сервером (промпт 1.12).
   const clientDist = resolve(cwd, 'client/dist');

@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 
-import { AppError, CONTRACTS_VERSION, MatchId, ParticipantId } from '@mnemosin/contracts';
+import { CONTRACTS_VERSION, MatchId, ParticipantId } from '@mnemosin/contracts';
 import { JwtService } from '@mnemosin/gateway-http';
-import { verifyWsToken, type WsAuthenticationResult } from '@mnemosin/gateway-ws';
-import { createPrototypeWsGateway, prototypeColdScene, prototypeRealtimeLimits } from './hot-wiring.js';
+import { realtimeNetworkConfig, type WsGatewayDeps } from '@mnemosin/gateway-ws';
+import { prototypeColdScene, prototypeRealtimeLimits, prototypeStaticScene } from './hot-wiring.js';
 import { loadPrototypeFloorSafe, resolvePrototypeFloorKind } from './floor-loader.js';
 import { registerDevQuickJoinRoute, type DevQuickJoinContext } from './dev-quick-join.js';
+import { ActiveMatchRegistry, MAX_MATCH_PLAYERS, MIN_MATCH_PLAYERS, registerLobbyRoutes } from './match-registry.js';
 import { loadConfigOrExit, readPackageVersion } from '@mnemosin/config';
 import { createLogger } from '@mnemosin/logging';
 import { bootstrapDatabase } from '@mnemosin/database';
@@ -19,10 +20,6 @@ import { loadV1RuntimeConfig } from './v1-config.js';
  * Порядок: loadConfig (fail-fast) → logger → buildApp → listen → graceful shutdown.
  * Конфигурация загружается ДО создания логгера, чтобы уровень и redact
  * брались из конфига, а не из значений по умолчанию.
- *
- * SB-01: минимальный bootstrap — только /health и /version.
- * Старый Turn Engine, AI Stack, Module Stack, reconcileOnBoot,
- * Core Services, Module Registry и Gateway dependencies удалены.
  */
 
 async function main(): Promise<void> {
@@ -56,85 +53,49 @@ async function main(): Promise<void> {
     'database_ready',
   );
 
-  // P05-A: prototype room wiring; полный match lifecycle остаётся P10.
-  let wsGateway;
+  // Этаж прототипа. По умолчанию — 1-й этаж из `content/floors/floor-1`;
+  // `MNEMOSIN_PROTOTYPE_FLOOR=p03` возвращает тестовую P03-фикстуру (для E2E).
+  const floor = loadPrototypeFloorSafe(root, resolvePrototypeFloorKind(process.env), (cause) => {
+    logger.warn(
+      { event: 'prototype_floor_fallback', reason: cause instanceof Error ? cause.message : String(cause) },
+      'prototype_floor_fallback',
+    );
+  });
+  const pack = floor.pack;
+  const jwt = new JwtService({
+    secret: config.env.JWT_SECRET,
+    accessTtlSeconds: config.env.JWT_TTL_SECONDS,
+    refreshTtlSeconds: config.env.JWT_REFRESH_TTL_SECONDS,
+  });
+
+  const matchRegistry = new ActiveMatchRegistry({
+    pack,
+    spawnPointIds: floor.spawnPointIds,
+    manifest: floor.manifest,
+    v1Config: v1RuntimeConfig,
+    jwt,
+    onV1Error: (cause: unknown) => logger.error({ err: cause, event: 'v1_session_failed' }, 'v1_session_failed'),
+  });
+
+  const repositories = persistence.uow.repos();
   let devQuickJoin: DevQuickJoinContext | null = null;
   const configuredSessionId = persistence.seed.sessionId;
   if (configuredSessionId !== null) {
-    const repositories = persistence.uow.repos();
     const configuredPlayers = (await repositories.players.listBySession(configuredSessionId))
       .filter((player) => !player.isGM)
-      .slice(0, 2);
-    if (configuredPlayers.length === 2) {
-      // PROTOTYPE-ONLY: этаж прототипа. По умолчанию — 1-й этаж, экспортированный
-      // из Blender (`content/floors/floor-1`); `MNEMOSIN_PROTOTYPE_FLOOR=p03`
-      // возвращает сервер на тестовую P03-фикстуру (её же использует E2E).
-      const floor = loadPrototypeFloorSafe(root, resolvePrototypeFloorKind(process.env), (cause) => {
-        logger.warn(
-          { event: 'prototype_floor_fallback', reason: cause instanceof Error ? cause.message : String(cause) },
-          'prototype_floor_fallback',
-        );
-      });
-      const pack = floor.pack;
-      const jwt = new JwtService({
-        secret: config.env.JWT_SECRET,
-        accessTtlSeconds: config.env.JWT_TTL_SECONDS,
-        refreshTtlSeconds: config.env.JWT_REFRESH_TTL_SECONDS,
-      });
-      const playerIds = new Set(configuredPlayers.map((player) => player.playerId));
-      // PROTOTYPE-ONLY: одна сессия = один match. matchId (HOT-контекст) и sessionId
-      // (COLD-состояние) — разные идентификаторы, здесь они намеренно совпадают по значению.
-      const prototypeMatchId = MatchId.parse(configuredSessionId);
-      wsGateway = createPrototypeWsGateway({
-        pack,
-        players: configuredPlayers.map((player, index) => ({
+      .slice(0, MAX_MATCH_PLAYERS);
+    if (configuredPlayers.length >= MIN_MATCH_PLAYERS) {
+      matchRegistry.createMatch({
+        matchId: MatchId.parse(configuredSessionId),
+        sessionId: configuredSessionId,
+        players: configuredPlayers.map((player) => ({
           participantId: ParticipantId.parse(player.playerId),
-          spawnPointId: floor.spawnPointIds[index] ?? floor.spawnPointIds[0] ?? 'player-1',
+          displayName: player.displayName,
         })),
-        matchId: prototypeMatchId,
-        ...(floor.manifest === null
-          ? {}
-          : {
-              v1: {
-                manifests: [floor.manifest],
-                config: v1RuntimeConfig,
-                onError: (cause: unknown) =>
-                  logger.error({ err: cause, event: 'v1_session_failed' }, 'v1_session_failed'),
-              },
-            }),
-        serverVersion: config.version,
-        contractsVersion: CONTRACTS_VERSION,
-        limits: prototypeRealtimeLimits(config.limits),
-        logger,
-        loadColdScene: async () =>
-          prototypeColdScene(pack, await repositories.state.findBySession(configuredSessionId)),
-        async authenticate(token): Promise<WsAuthenticationResult> {
-          try {
-            const identity = await verifyWsToken({ jwt, players: repositories.players }, token);
-            if (identity.sessionId !== configuredSessionId || !playerIds.has(identity.playerId) || identity.isGM) {
-              return { ok: false, code: 'AUTH_FORBIDDEN' };
-            }
-            return {
-              ok: true,
-              actor: {
-                actorId: ParticipantId.parse(identity.playerId),
-                actorType: 'player',
-                matchId: prototypeMatchId,
-                sessionId: configuredSessionId,
-                projectionKind: 'player',
-                permissions: ['scene:input', 'scene:resync'],
-              },
-            };
-          } catch (cause) {
-            return {
-              ok: false,
-              code: cause instanceof AppError && cause.code === 'AUTH_EXPIRED' ? 'AUTH_EXPIRED' : 'AUTH_INVALID',
-            };
-          }
-        },
+        preJoined: true,
       });
 
-      // DEV-ONLY: контекст быстрого входа (те же seeded-игроки, что и WS-прототип).
+      // DEV-ONLY: контекст быстрого входа (те же seeded-игроки, что и активный матч).
       devQuickJoin = {
         sessionId: configuredSessionId,
         jwt,
@@ -148,17 +109,35 @@ async function main(): Promise<void> {
       };
     }
   }
-  if (wsGateway === undefined) {
-    logger.warn({ event: 'ws_prototype_not_configured' }, 'ws_prototype_not_configured');
-  }
+
+  const wsGateway: WsGatewayDeps = {
+    hot: matchRegistry.hotPort,
+    ...(matchRegistry.v1Port === undefined ? {} : { v1: matchRegistry.v1Port }),
+    scene: prototypeStaticScene(pack),
+    serverVersion: config.version,
+    contractsVersion: CONTRACTS_VERSION,
+    limits: realtimeNetworkConfig(prototypeRealtimeLimits(config.limits)),
+    logger,
+    loadColdScene: async (matchId) => {
+      const active = matchRegistry.getActiveMatch();
+      if (active === null || active.matchId !== matchId) {
+        return prototypeColdScene(pack, null);
+      }
+      return prototypeColdScene(pack, await repositories.state.findBySession(active.sessionId));
+    },
+    authenticate: (token) => matchRegistry.authenticateWsToken(token),
+  };
 
   const app = await buildApp({
     config,
     logger,
     cwd: root,
     persistence,
-    ...(wsGateway === undefined ? {} : { wsGateway }),
+    wsGateway,
   });
+
+  // Минимальное HTTP-лобби (создание/вход в матч на 2–10 игроков + выдача JWT) работает и в dev, и в prod.
+  registerLobbyRoutes(app as unknown as FastifyInstance, matchRegistry);
 
   // DEV-ONLY: быстрый вход для локального тестирования рендера.
   // В production маршрут не регистрируется вообще (404).
@@ -203,6 +182,7 @@ async function main(): Promise<void> {
     }, 10_000);
     timer.unref();
     try {
+      matchRegistry.close();
       await app.close();
       await persistence.close();
       clearTimeout(timer);

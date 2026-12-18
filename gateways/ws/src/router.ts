@@ -59,7 +59,9 @@ export async function routeWsMessage(
         context.sendError(record, 'RATE_LIMITED', 'input.rate_limited', true);
         return;
       }
-      const receipt = context.runtime.receiveInput(record.context.actorId, message.payload);
+      const receipt = context.runtime.receiveValidatedInput
+        ? context.runtime.receiveValidatedInput(record.context.actorId, message.payload)
+        : context.runtime.receiveInput(record.context.actorId, message.payload);
       if (receipt.accepted) return;
       const errors: Record<typeof receipt.reason, { code: WsErrorCode; key: string; retryable: boolean }> = {
         invalid_message: { code: 'INPUT_INVALID', key: 'input.invalid', retryable: false },

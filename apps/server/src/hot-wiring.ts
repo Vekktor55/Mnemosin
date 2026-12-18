@@ -7,7 +7,7 @@ import {
   type SpatialWorldPack,
 } from '@mnemosin/contracts';
 import type { LimitsConfig } from '@mnemosin/config';
-import { HotRuntime, HotTickScheduler, type HotRuntimeConfig, type HotTickResult } from '@mnemosin/core';
+import { FIXED_DT_MS, HotRuntime, HotTickScheduler, type HotRuntimeConfig, type HotTickResult } from '@mnemosin/core';
 import {
   realtimeNetworkConfig,
   type RealtimeNetworkConfig,
@@ -96,10 +96,20 @@ export class PrototypeHotMatch implements WsHotMatchPort {
         clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
       },
       tick: () => {
+        const tickStartedAt = monotonicNow();
         const result = this.runtime.tick();
         this.listener(result);
-        onDiagnostics?.(result);
-        return result;
+        const fullDurationMs = Math.max(0, monotonicNow() - tickStartedAt);
+        const fullResult: HotTickResult = {
+          ...result,
+          diagnostics: {
+            ...result.diagnostics,
+            durationMs: fullDurationMs,
+            overrun: fullDurationMs > FIXED_DT_MS,
+          },
+        };
+        onDiagnostics?.(fullResult);
+        return fullResult;
       },
     });
   }
@@ -109,8 +119,13 @@ export class PrototypeHotMatch implements WsHotMatchPort {
   }
 }
 
+const staticSceneCache = new WeakMap<SpatialWorldPack, WsStaticScene>();
+
 export function prototypeStaticScene(pack: SpatialWorldPack): WsStaticScene {
-  return {
+  const cached = staticSceneCache.get(pack);
+  if (cached !== undefined) return cached;
+  const portalByStateObjectId = new Map(pack.portals.map((portal) => [portal.stateObjectId, portal]));
+  const scene: WsStaticScene = {
     worldPackVersion: pack.manifest.contentVersion,
     worldEpoch: WorldEpoch.parse(1),
     projectionRevision: ProjectionRevision.parse(1),
@@ -120,7 +135,7 @@ export function prototypeStaticScene(pack: SpatialWorldPack): WsStaticScene {
       worldSpaceId: pack.manifest.worldSpaceId,
     },
     objects: pack.objects.map((object) => {
-      const portal = pack.portals.find((candidate) => candidate.stateObjectId === object.objectId);
+      const portal = portalByStateObjectId.get(object.objectId);
       return {
         objectId: object.objectId,
         position: WorldPositionSchema.parse(object.position),
@@ -128,6 +143,8 @@ export function prototypeStaticScene(pack: SpatialWorldPack): WsStaticScene {
       };
     }),
   };
+  staticSceneCache.set(pack, scene);
+  return scene;
 }
 
 /** P06 reconnect read-model: committed COLD object facts + revision, без чтения БД в HOT tick. */

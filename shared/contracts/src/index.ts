@@ -94,3 +94,6 @@ export * from './v1/index.js';
 // --- конфигурация (D162): доменные понятия CapabilitySchema и ProviderPolicySchema
 //     определены в ./capability.js; env-схема и limits.yaml остаются в
 //     @mnemosin/config, который ИМПОРТИРУЕТ их отсюда (contracts — leaf).
+
+// --- Единый пространственный движок коллизий (клиент + сервер)
+export * from './spatial/collision-engine.js';

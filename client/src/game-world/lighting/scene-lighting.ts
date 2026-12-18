@@ -75,10 +75,47 @@ export interface CharacterLightResponse {
   readonly brightness: number;
 }
 
+/** Предрасчитанный индекс комнат и ламп по `roomId` для O(1)-выборки на кадр. */
+export interface RoomLightIndex {
+  readonly lightsByRoom: ReadonlyMap<string, readonly ShadowLight[]>;
+  readonly dynamicRooms: ReadonlySet<string>;
+  readonly roomIdByCell: ReadonlyMap<string, string>;
+}
+
+export function roomCellKey(gx: number, gy: number): string {
+  return `${gx},${gy}`;
+}
+
+export function buildRoomLightIndex(rooms: readonly ShadowRoom[], lights: readonly ShadowLight[]): RoomLightIndex {
+  const roomIdByCell = new Map<string, string>();
+  for (const room of rooms) {
+    for (const cell of room.cells) {
+      roomIdByCell.set(roomCellKey(cell.gx, cell.gy), room.roomId);
+    }
+  }
+  const lightsByRoom = new Map<string, ShadowLight[]>();
+  const dynamicRooms = new Set<string>();
+  for (const light of lights) {
+    if (light.roomId === null) continue;
+    let bucket = lightsByRoom.get(light.roomId);
+    if (bucket === undefined) {
+      bucket = [];
+      lightsByRoom.set(light.roomId, bucket);
+    }
+    bucket.push(light);
+    if (isDynamicLight(light)) {
+      dynamicRooms.add(light.roomId);
+    }
+  }
+  return { lightsByRoom, dynamicRooms, roomIdByCell };
+}
+
 export interface CharacterLightResponseInput {
   readonly player: { readonly x: number; readonly y: number };
   readonly lights: readonly ShadowLight[];
   readonly rooms: readonly ShadowRoom[];
+  /** Опциональный предрасчитанный индекс ламп и клеток по комнатам. */
+  readonly roomLightIndex?: RoomLightIndex;
   /** Рассеянный свет сцены (RGB 0..1). */
   readonly ambient: readonly [number, number, number];
   readonly config: CharacterVisualConfig;
@@ -94,13 +131,19 @@ export interface CharacterLightResponseInput {
  * пола, поэтому персонаж темнеет тем же темпом, что и освещённый участок.
  */
 export function computeCharacterLightResponse(input: CharacterLightResponseInput): CharacterLightResponse {
-  const { player, lights, rooms, ambient, config, timeSec } = input;
+  const { player, lights, rooms, roomLightIndex, ambient, config, timeSec } = input;
   const accumulated: [number, number, number] = [ambient[0], ambient[1], ambient[2]];
 
-  const room = roomAtCell(rooms, Math.floor(player.x), Math.floor(player.y));
-  if (room !== undefined) {
-    for (const light of lights) {
-      if (light.roomId !== room.roomId) continue;
+  const gx = Math.floor(player.x);
+  const gy = Math.floor(player.y);
+  const roomId =
+    roomLightIndex !== undefined
+      ? roomLightIndex.roomIdByCell.get(roomCellKey(gx, gy))
+      : roomAtCell(rooms, gx, gy)?.roomId;
+  if (roomId !== undefined) {
+    const roomLights = roomLightIndex !== undefined ? (roomLightIndex.lightsByRoom.get(roomId) ?? []) : lights;
+    for (const light of roomLights) {
+      if (roomLightIndex === undefined && light.roomId !== roomId) continue;
       const distance = Math.hypot(player.x - light.x, player.y - light.y);
       if (distance >= light.radius) continue;
       const intensity = effectiveLightIntensity(

@@ -63,7 +63,7 @@ export function registerDevQuickJoinRoute(app: FastifyInstance, options: DevQuic
 
   app.get('/dev/quick-join', async (_request, reply) => {
     const context = options.context;
-    if (context === null || context.players.length !== 2) {
+    if (context === null || context.players.length < 2 || context.players.length > 10) {
       return reply.status(503).send({ error: 'dev_seed_unavailable' });
     }
 

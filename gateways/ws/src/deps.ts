@@ -4,6 +4,7 @@ import type {
   MatchId,
   ParticipantId,
   SceneInputAckMessage,
+  SceneInputMessage,
   SceneObject,
   SessionId,
   SimulationTick,
@@ -87,6 +88,7 @@ export type WsHotInputReceipt =
 export interface WsHotRuntimePort {
   activateInputStream(participantId: ParticipantId, streamId: InputStreamId): void;
   receiveInput(participantId: ParticipantId, message: unknown): WsHotInputReceipt;
+  receiveValidatedInput?(participantId: ParticipantId, message: SceneInputMessage): WsHotInputReceipt;
   getState(): WsHotSimulationState;
 }
 

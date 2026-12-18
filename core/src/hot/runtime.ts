@@ -222,23 +222,28 @@ export class HotRuntime {
   receiveInput(participantId: ParticipantId, rawMessage: unknown): HotInputReceipt {
     const parsed = SceneInputMessageSchema.safeParse(rawMessage);
     if (!parsed.success) return { accepted: false, reason: 'invalid_message' };
+    return this.receiveValidatedInput(participantId, parsed.data);
+  }
+
+  /** Быстрый путь для уже провалидированного на границе WS-шлюза `SceneInputMessage`. */
+  receiveValidatedInput(participantId: ParticipantId, message: SceneInputMessage): HotInputReceipt {
     let player = this.state.players.find((candidate) => candidate.participantId === participantId);
     if (player === undefined) return { accepted: false, reason: 'unknown_player' };
 
-    if (player.activeInputStreamId === null) this.activateInputStream(participantId, parsed.data.inputStreamId);
+    if (player.activeInputStreamId === null) this.activateInputStream(participantId, message.inputStreamId);
     player = this.state.players.find((candidate) => candidate.participantId === participantId);
-    if (player === undefined || player.activeInputStreamId !== parsed.data.inputStreamId) {
+    if (player === undefined || player.activeInputStreamId !== message.inputStreamId) {
       return { accepted: false, reason: 'inactive_stream' };
     }
 
     const highWater = this.pendingHighWater.get(participantId) ?? player.lastProcessedInputSequence;
-    if (highWater !== null && parsed.data.inputSequence <= highWater) {
+    if (highWater !== null && message.inputSequence <= highWater) {
       return { accepted: false, reason: 'stale_sequence' };
     }
 
     this.arrivalSequence += 1;
-    this.pendingHighWater.set(participantId, parsed.data.inputSequence);
-    this.pending.push({ arrivalSequence: this.arrivalSequence, participantId, message: parsed.data });
+    this.pendingHighWater.set(participantId, message.inputSequence);
+    this.pending.push({ arrivalSequence: this.arrivalSequence, participantId, message });
     return { accepted: true, arrivalSequence: this.arrivalSequence };
   }
 

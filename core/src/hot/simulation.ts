@@ -1,9 +1,4 @@
-import {
-  SceneInputAckMessageSchema,
-  SimulationTick,
-  type MovementInput,
-  type ParticipantId,
-} from '@mnemosin/contracts';
+import type { MovementInput, ParticipantId, SceneInputAckMessage, SimulationTick } from '@mnemosin/contracts';
 
 import { moveCircleWithCollisions } from './collision.js';
 import { FIXED_DT } from './constants.js';
@@ -106,20 +101,19 @@ export function runHotSimulationStep(
     mutable.position = movement.position;
   }
 
-  const simulationTick = SimulationTick.parse(state.simulationTick + 1);
-  const acknowledgements = players.flatMap((player) => {
+  const simulationTick = (state.simulationTick + 1) as SimulationTick;
+  const acknowledgements: SceneInputAckMessage[] = [];
+  for (const player of players) {
     const accepted = latestAccepted.get(player.participantId);
-    if (accepted === undefined) return [];
-    return [
-      SceneInputAckMessageSchema.parse({
-        inputStreamId: accepted.message.inputStreamId,
-        lastProcessedInputSequence: accepted.message.inputSequence,
-        simulationTick,
-        authoritativePosition: player.position,
-        authoritativeVelocity: player.velocity,
-      }),
-    ];
-  });
+    if (accepted === undefined) continue;
+    acknowledgements.push({
+      inputStreamId: accepted.message.inputStreamId,
+      lastProcessedInputSequence: accepted.message.inputSequence,
+      simulationTick,
+      authoritativePosition: player.position,
+      authoritativeVelocity: player.velocity,
+    });
+  }
 
   return {
     state: { simulationTick, players },

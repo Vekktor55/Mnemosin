@@ -4,15 +4,15 @@
   import type {
     FloorAnchor,
     FloorZone,
+    V1FloorGeometryEvent,
     V1HoldKind,
     V1MatchPhase,
-    V1MatchStateEvent,
     V1RealtimePlayerView,
     V1Role,
   } from '@mnemosin/contracts';
 
   import { sendV1Command } from '../../app-context.js';
-  import { clearV1Feedback, closeV1Modals, playerPositionStore, v1Store } from '../../stores/index.js';
+  import { clearV1Feedback, closeV1Modals, gameStore, v1Store } from '../../stores/index.js';
   import V1AirlockPanel from './V1AirlockPanel.svelte';
   import V1Modal from './V1Modal.svelte';
 
@@ -42,12 +42,13 @@
   };
 
   const v1 = $derived($v1Store);
-  const playerPos = $derived($playerPositionStore);
+  const game = $derived($gameStore);
   const snapshot = $derived(v1.state);
   const player = $derived(snapshot?.playerView ?? null);
   const observer = $derived(snapshot?.observerView ?? null);
   const publicView = $derived(snapshot?.publicView ?? null);
-  const nearest = $derived(findNearestAnchor(snapshot, playerPos.ownX, playerPos.ownY));
+  const floor = $derived(v1.floor);
+  const nearest = $derived(findNearestAnchor(floor, game.ownX, game.ownY));
   const targets = $derived(
     (publicView?.participants ?? []).filter(
       (participant) => participant.status === 'active' && participant.participantId !== player?.participantId,
@@ -96,13 +97,13 @@
   });
 
   function findNearestAnchor(
-    state: V1MatchStateEvent | null,
+    floorGeometry: V1FloorGeometryEvent | null,
     x: number,
     y: number,
   ): { readonly anchor: FloorAnchor; readonly distance: number } | null {
-    if (state === null) return null;
+    if (floorGeometry === null) return null;
     let result: { anchor: FloorAnchor; distance: number } | null = null;
-    for (const anchor of state.anchors) {
+    for (const anchor of floorGeometry.anchors) {
       const distance = Math.hypot(anchor.cell.gx + 0.5 - x, anchor.cell.gy + 0.5 - y);
       if (result === null || distance < result.distance) result = { anchor, distance };
     }
@@ -154,10 +155,11 @@
     return player === null ? fallback : substitutedLabel(player, nearest.anchor.anchorId, fallback);
   }
 
-  function zoneForAnchor(state: V1MatchStateEvent, anchor: FloorAnchor): FloorZone | null {
+  function zoneForAnchor(floorGeometry: V1FloorGeometryEvent | null, anchor: FloorAnchor): FloorZone | null {
+    if (floorGeometry === null) return null;
     return (
-      state.zones.find((zone) => zone.cells.some((cell) => cell.gx === anchor.cell.gx && cell.gy === anchor.cell.gy)) ??
-      state.zones[0] ??
+      floorGeometry.zones.find((zone) => zone.cells.some((cell) => cell.gx === anchor.cell.gx && cell.gy === anchor.cell.gy)) ??
+      floorGeometry.zones[0] ??
       null
     );
   }
@@ -169,7 +171,7 @@
     if (currentSnapshot === null) return;
 
     if (anchor.kind === 'info_terminal') {
-      const zone = zoneForAnchor(currentSnapshot, anchor);
+      const zone = zoneForAnchor(floor, anchor);
       if (zone !== null) sendV1Command('scene:terminal:read', { zoneId: zone.zoneId });
       return;
     }

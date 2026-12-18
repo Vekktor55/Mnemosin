@@ -27,6 +27,10 @@ export interface HeroSheetManifest extends CharacterSheetDefinition {
   readonly rows?: number;
   /** Имя PNG-атласа рядом с манифестом. */
   readonly image?: string;
+  /** Совместимый по сетке атлас нормалей (если отсутствует — не загружается). */
+  readonly normalMap?: string;
+  /** Совместимый по сетке атлас AO (если отсутствует — не загружается). */
+  readonly aoMap?: string;
 }
 
 function fail(message: string): never {
@@ -118,6 +122,8 @@ export function parseHeroSheetManifest(raw: unknown): HeroSheetManifest {
   const columnsRaw = manifest['columns'];
   const rowsRaw = manifest['rows'];
   const imageRaw = manifest['image'];
+  const normalMapRaw = manifest['normalMap'];
+  const aoMapRaw = manifest['aoMap'];
   const directions = parseDirections(manifest['directions']);
 
   return {
@@ -129,5 +135,7 @@ export function parseHeroSheetManifest(raw: unknown): HeroSheetManifest {
     ...(columnsRaw === undefined ? {} : { columns: asPositiveInteger(columnsRaw, 'columns') }),
     ...(rowsRaw === undefined ? {} : { rows: asPositiveInteger(rowsRaw, 'rows') }),
     ...(typeof imageRaw === 'string' ? { image: imageRaw } : {}),
+    ...(typeof normalMapRaw === 'string' && normalMapRaw.length > 0 ? { normalMap: normalMapRaw } : {}),
+    ...(typeof aoMapRaw === 'string' && aoMapRaw.length > 0 ? { aoMap: aoMapRaw } : {}),
   };
 }

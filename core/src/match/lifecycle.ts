@@ -397,6 +397,45 @@ export class V1MatchLifecycle {
 
   // ------------------------------------------------------------------ read models
 
+  /** Лёгкие read-only геттеры для горячих путей без клонирования всего `V1MatchState`. */
+  getPhase(): V1MatchPhase {
+    return this.phase;
+  }
+
+  getCurrentFloorIndex(): number {
+    return this.currentFloorIndex;
+  }
+
+  hasParticipant(participantId: ParticipantId): boolean {
+    return this.participants.has(participantId);
+  }
+
+  getParticipantStatus(participantId: ParticipantId): V1ParticipantStatus | undefined {
+    return this.participants.get(participantId)?.status;
+  }
+
+  getParticipantCount(): number {
+    return this.participants.size;
+  }
+
+  hasReachedAirlock(participantId: ParticipantId): boolean {
+    return this.reachedAirlockParticipantIds.has(participantId);
+  }
+
+  getReachedAirlockCount(): number {
+    return this.reachedAirlockParticipantIds.size;
+  }
+
+  getActiveParticipantIds(): readonly ParticipantId[] {
+    return this.activeParticipantIds();
+  }
+
+  forEachParticipant(visitor: (participantId: ParticipantId, status: V1ParticipantStatus) => void): void {
+    for (const [participantId, value] of this.participants) {
+      visitor(participantId, value.status);
+    }
+  }
+
   getState(): V1MatchState {
     return {
       matchId: this.matchId,
@@ -768,10 +807,18 @@ export class V1MatchLifecycle {
     return [...events.slice(0, 4), ...events.slice(events.length - 2)];
   }
 
+  private pushPendingCommand(command: ColdToHotCommand): void {
+    const MAX_PENDING_COMMANDS = 512;
+    this.pendingCommands.push(command);
+    if (this.pendingCommands.length > MAX_PENDING_COMMANDS) {
+      this.pendingCommands.splice(0, this.pendingCommands.length - MAX_PENDING_COMMANDS);
+    }
+  }
+
   private emitPhaseCommands(phase: V1MatchPhase): void {
     for (const participantId of this.activeParticipantIds()) {
       this.coldRevision += 1;
-      this.pendingCommands.push(
+      this.pushPendingCommand(
         ColdToHotCommandSchema.parse({
           schemaVersion: 1,
           commandId: CommandId.parse(this.idGenerator()),
@@ -789,7 +836,7 @@ export class V1MatchLifecycle {
   private emitFloorIndexCommand(): void {
     for (const participantId of this.activeParticipantIds()) {
       this.coldRevision += 1;
-      this.pendingCommands.push(
+      this.pushPendingCommand(
         ColdToHotCommandSchema.parse({
           schemaVersion: 1,
           commandId: CommandId.parse(this.idGenerator()),

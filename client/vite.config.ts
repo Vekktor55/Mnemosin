@@ -5,23 +5,18 @@ import { fileURLToPath } from 'node:url';
 /**
  * Vite-конфиг клиента (промпт 1.12, п.1; D103 — Svelte 5 + Vite, без UI-библиотек).
  *
- * - dev-порт 5173; proxy /health, /dev и /ws на 3000 (ws: true для WebSocket);
- * - единая точка входа index.html (v4 transitional): старая MPA (/player/, /gm/)
- *   удалена вместе с GM workflow; реалтайм-клиент P05 заменит SPA-каркас.
+ * - dev-порт 5173; proxy /health, /api, /dev, /ws и `/rooms/floor-1/floor-1*`
+ *   на 3000 (Fastify отдаёт `/rooms/floor-1/*` из единого источника `content/floors/floor-1/`,
+ *   устраняя дубль ~9 МБ файлов в `client/public/rooms/floor-1/`);
+ * - единая точка входа index.html (v4 transitional).
  *   Прод-сборка кладётся в client/dist и отдаётся сервером через @fastify/static
  *   (apps/server/src/app.ts, каркас 1.1), поэтому в prod клиент same-origin;
  * - resolve.conditions=['development'] — @mnemosin/contracts резолвится в
- *   исходники (src/*.ts), как в vitest.config.ts: сборка клиента не зависит от
- *   порядка tsc -b (контракты — единственный источник истины, инвариант 15).
+ *   исходники (src/*.ts), как в vitest.config.ts.
  */
 export default defineConfig({
   plugins: [svelte()],
   resolve: {
-    // 'development' — @mnemosin/contracts резолвится в исходники (src/*.ts),
-    // как в vitest.config.ts: сборка клиента не зависит от порядка tsc -b.
-    // ВАЖНО: список ЗАМЕНЯЕТ дефолтные условия vite, поэтому browser/module/
-    // import перечислены явно — без 'browser' svelte собралась бы server-
-    // сборкой (mount() недоступен, lifecycle_function_unavailable).
     conditions: ['development', 'browser', 'module', 'import'],
   },
   server: {
@@ -29,7 +24,9 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/health': { target: 'http://localhost:3000', changeOrigin: true },
+      '/api': { target: 'http://localhost:3000', changeOrigin: true },
       '/dev': { target: 'http://localhost:3000', changeOrigin: true },
+      '^/rooms/floor-1/floor-1': { target: 'http://localhost:3000', changeOrigin: true },
       '/ws': { target: 'ws://localhost:3000', ws: true },
     },
   },

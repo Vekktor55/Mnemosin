@@ -13,7 +13,7 @@ import { OCCLUSION_FADE_MS, isInsideOcclusionRect, resolveOccludedRoomIds, stepO
  * клиентским кодом (включая Г-образную `03_Ресепшен`).
  */
 const walls: readonly FloorOcclusionWall[] = FloorOcclusionWallSchema.array().parse(
-  JSON.parse(readFileSync(join(process.cwd(), 'client/public/rooms/floor-1/floor-1-occlusion.json'), 'utf8')),
+  JSON.parse(readFileSync(join(process.cwd(), 'content/floors/floor-1/floor-1-occlusion.json'), 'utf8')),
 );
 
 describe('FloorOcclusionWallSchema parsing (offset/size fields)', () => {

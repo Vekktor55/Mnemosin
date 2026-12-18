@@ -57,3 +57,17 @@ export {
   type PrototypeFloor,
   type PrototypeFloorKind,
 } from './floor-loader.js';
+export {
+  ActiveMatchRegistry,
+  registerLobbyRoutes,
+  MIN_MATCH_PLAYERS,
+  MAX_MATCH_PLAYERS,
+  type ActiveMatchRecord,
+  type ActiveMatchRegistryOptions,
+  type CreateMatchOptions,
+  type JoinMatchResult,
+  type MatchLobbyPlayerInput,
+  type MatchLobbySlot,
+  type MatchLobbySummary,
+  type MatchTokenService,
+} from './match-registry.js';

@@ -18,6 +18,8 @@ export class WsConnectionRecord {
   coldObjects: readonly SceneObject[] | null = null;
   projectionRevision: ProjectionRevision | null = null;
   lastGeneratedSceneSequence = SceneSequence.parse(0);
+  ticksSinceLastDelta = 0;
+  lastPublishedInputSequence: number | null = null;
   lastHeartbeatAt = Date.now();
   rateWindowStartedAt = Date.now();
   inputCount = 0;
@@ -59,19 +61,24 @@ export class ConnectionRegistry {
   }
 
   byInputStream(inputStreamId: InputStreamId): WsConnectionRecord | undefined {
-    return [...this.connections.values()].find(
-      (record) => record.inputStreamId === inputStreamId && record.state === 'ready',
-    );
+    for (const record of this.connections.values()) {
+      if (record.inputStreamId === inputStreamId && record.state === 'ready') return record;
+    }
+    return undefined;
   }
 
   controlling(actorId: ParticipantId, exceptConnectionId?: string): WsConnectionRecord | undefined {
-    return [...this.connections.values()].find(
-      (record) =>
+    for (const record of this.connections.values()) {
+      if (
         record.context.actorId === actorId &&
         record.context.connectionId !== exceptConnectionId &&
         record.state !== 'closing' &&
-        record.state !== 'closed',
-    );
+        record.state !== 'closed'
+      ) {
+        return record;
+      }
+    }
+    return undefined;
   }
 
   remove(connectionId: string): void {

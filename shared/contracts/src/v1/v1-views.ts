@@ -122,6 +122,19 @@ export const V1RealtimePlayerViewSchema = V1PlayerViewSchema.extend({
 }).strict();
 export type V1RealtimePlayerView = z.infer<typeof V1RealtimePlayerViewSchema>;
 
+/** Статическая геометрия этажа: отправляется один раз при attach и при смене этажа. */
+export const V1FloorGeometryEventSchema = z
+  .object({
+    matchId: MatchId,
+    floorIndex: z.number().int().positive(),
+    /** Публичная геометрия взаимодействия, без серверного состояния предметов. */
+    anchors: z.array(FloorAnchorSchema).max(256),
+    /** Публичные зоны нужны для адресации безличной сводки терминала. */
+    zones: z.array(FloorZoneSchema).min(1).max(64),
+  })
+  .strict();
+export type V1FloorGeometryEvent = z.infer<typeof V1FloorGeometryEventSchema>;
+
 /** Персональный снапшот: ровно один из playerView/observerView заполнен. */
 export const V1MatchStateEventSchema = z
   .object({
@@ -130,10 +143,6 @@ export const V1MatchStateEventSchema = z
     publicView: V1PublicViewSchema,
     playerView: V1RealtimePlayerViewSchema.nullable(),
     observerView: V1ObserverViewSchema.nullable(),
-    /** Публичная геометрия взаимодействия, без серверного состояния предметов. */
-    anchors: z.array(FloorAnchorSchema).max(256),
-    /** Публичные зоны нужны для адресации безличной сводки терминала. */
-    zones: z.array(FloorZoneSchema).min(1).max(64),
     airlock: V1AirlockStateSchema.nullable(),
   })
   .strict();

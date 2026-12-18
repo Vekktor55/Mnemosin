@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 
 import type {
+  V1FloorGeometryEvent,
   V1MatchStateEvent,
   V1ProtocolCardEvent,
   V1ServerEnvelope,
@@ -10,6 +11,7 @@ import type {
 /** Только данные, уже отфильтрованные сервером для текущего participantId. */
 export interface V1ClientState {
   readonly state: V1MatchStateEvent | null;
+  readonly floor: V1FloorGeometryEvent | null;
   readonly terminal: V1TerminalSummaryEvent | null;
   readonly protocolCard: V1ProtocolCardEvent | null;
   readonly error: string | null;
@@ -18,6 +20,7 @@ export interface V1ClientState {
 
 export const EMPTY_V1_STATE: V1ClientState = Object.freeze({
   state: null,
+  floor: null,
   terminal: null,
   protocolCard: null,
   error: null,
@@ -30,6 +33,9 @@ export function handleV1Message(message: V1ServerEnvelope): void {
   switch (message.type) {
     case 'match:v1:state':
       v1Store.update((current) => ({ ...current, state: message.payload }));
+      return;
+    case 'match:v1:floor':
+      v1Store.update((current) => ({ ...current, floor: message.payload }));
       return;
     case 'scene:terminal:summary':
       v1Store.update((current) => ({ ...current, terminal: message.payload, protocolCard: null }));

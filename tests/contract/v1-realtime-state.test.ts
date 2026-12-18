@@ -6,6 +6,7 @@ import {
   V1_CLIENT_MESSAGE_TYPES,
   V1_SERVER_MESSAGE_TYPES,
   V1ClientEnvelopeSchema,
+  V1FloorGeometryEventSchema,
   V1MatchStateEventSchema,
   V1PublicViewSchema,
   V1ServerEnvelopeSchema,
@@ -62,8 +63,6 @@ const MATCH_STATE = {
   publicView: PUBLIC_VIEW,
   playerView: PLAYER_VIEW,
   observerView: null,
-  anchors: [{ anchorId: 'anchor-info-terminal', cell: { gx: 1, gy: 2 }, kind: 'info_terminal' }],
-  zones: [{ zoneId: 'zone-lab', label: 'Лаборатория', cells: [{ gx: 1, gy: 2 }] }],
   airlock: null,
 } as const;
 
@@ -117,6 +116,7 @@ describe('A5 · контракты персонального realtime-кана�
     expect(V1_CLIENT_MESSAGE_TYPES).toContain('scene:item:transfer:respond');
     expect(V1_CLIENT_MESSAGE_TYPES).toContain('scene:syringe:inject');
     expect(V1_SERVER_MESSAGE_TYPES).toContain('match:v1:state');
+    expect(V1_SERVER_MESSAGE_TYPES).toContain('match:v1:floor');
     expect(V1_SERVER_MESSAGE_TYPES).toContain('match:v1:error');
     expect(V1_SERVER_MESSAGE_TYPES).toContain('scene:protocol:card');
     expect(V1_SERVER_MESSAGE_TYPES).toContain('scene:syringe:result');
@@ -130,6 +130,28 @@ describe('A5 · контракты персонального realtime-кана�
         messageId: '88888888-8888-4888-8888-888888888888',
         type: 'match:v1:state',
         payload: MATCH_STATE,
+      }).success,
+    ).toBe(true);
+    expect(
+      V1ServerEnvelopeSchema.safeParse({
+        protocolVersion: 'v1',
+        schemaVersion: 1,
+        messageId: '88888888-8888-4888-8888-888888888888',
+        type: 'match:v1:floor',
+        payload: {
+          matchId: MATCH_ID,
+          floorIndex: 1,
+          anchors: [{ anchorId: 'anchor-info-terminal', cell: { gx: 1, gy: 2 }, kind: 'info_terminal' }],
+          zones: [{ zoneId: 'zone-lab', label: 'Лаборатория', cells: [{ gx: 1, gy: 2 }] }],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      V1FloorGeometryEventSchema.safeParse({
+        matchId: MATCH_ID,
+        floorIndex: 1,
+        anchors: [{ anchorId: 'anchor-info-terminal', cell: { gx: 1, gy: 2 }, kind: 'info_terminal' }],
+        zones: [{ zoneId: 'zone-lab', label: 'Лаборатория', cells: [{ gx: 1, gy: 2 }] }],
       }).success,
     ).toBe(true);
     expect(
