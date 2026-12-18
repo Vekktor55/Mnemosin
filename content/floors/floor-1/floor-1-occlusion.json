@@ -1,0 +1,293 @@
+[
+  {
+    "roomNum": 1,
+    "roomId": "hall",
+    "wallObject": "Wall_South_01_Холл",
+    "texture": "/rooms/floor-1/walls/wall_south_01_hall.png",
+    "triggerRects": [
+      {
+        "minX": 18,
+        "minY": 2,
+        "maxX": 23,
+        "maxY": 9
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1240,
+    "offsetY": 450,
+    "width": 336,
+    "height": 132
+  },
+  {
+    "roomNum": 3,
+    "roomId": "reception",
+    "wallObject": "Wall_South_03_Ресепшен",
+    "texture": "/rooms/floor-1/walls/wall_south_03_reception.png",
+    "triggerRects": [
+      {
+        "minX": 15,
+        "minY": 9,
+        "maxX": 24,
+        "maxY": 15
+      },
+      {
+        "minX": 15,
+        "minY": 15,
+        "maxX": 20,
+        "maxY": 18
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1048,
+    "offsetY": 690,
+    "width": 592,
+    "height": 252
+  },
+  {
+    "roomNum": 13,
+    "roomId": "corridor_north",
+    "wallObject": "Wall_South_13_Коридор_Север",
+    "texture": "/rooms/floor-1/walls/wall_south_13_corridor_north.png",
+    "triggerRects": [
+      {
+        "minX": 15,
+        "minY": 0,
+        "maxX": 18,
+        "maxY": 9
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1053,
+    "offsetY": 450,
+    "width": 203,
+    "height": 132
+  },
+  {
+    "roomNum": 2,
+    "roomId": "waiting_room",
+    "wallObject": "Wall_South_02_Комната_ожидания",
+    "texture": "/rooms/floor-1/walls/wall_south_02_waiting_room.png",
+    "triggerRects": [
+      {
+        "minX": 24,
+        "minY": 3,
+        "maxX": 32,
+        "maxY": 15
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1629,
+    "offsetY": 690,
+    "width": 523,
+    "height": 132
+  },
+  {
+    "roomNum": 4,
+    "roomId": "admin_office",
+    "wallObject": "Wall_South_04_Комната_администратора",
+    "texture": "/rooms/floor-1/walls/wall_south_04_admin_office.png",
+    "triggerRects": [
+      {
+        "minX": 20,
+        "minY": 15,
+        "maxX": 27,
+        "maxY": 21
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1368,
+    "offsetY": 930,
+    "width": 464,
+    "height": 132
+  },
+  {
+    "roomNum": 11,
+    "roomId": "wardrobe",
+    "wallObject": "Wall_South_11_Гардероб",
+    "texture": "/rooms/floor-1/walls/wall_south_11_wardrobe.png",
+    "triggerRects": [
+      {
+        "minX": 8,
+        "minY": 0,
+        "maxX": 15,
+        "maxY": 9
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 600,
+    "offsetY": 450,
+    "width": 464,
+    "height": 132
+  },
+  {
+    "roomNum": 10,
+    "roomId": "buffet",
+    "wallObject": "Wall_South_10_Буфет",
+    "texture": "/rooms/floor-1/walls/wall_south_10_buffet.png",
+    "triggerRects": [
+      {
+        "minX": 8,
+        "minY": 9,
+        "maxX": 15,
+        "maxY": 18
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 600,
+    "offsetY": 810,
+    "width": 464,
+    "height": 132
+  },
+  {
+    "roomNum": 12,
+    "roomId": "corridor_west",
+    "wallObject": "Wall_South_12_Коридор_Запад",
+    "texture": "/rooms/floor-1/walls/wall_south_12_corridor_west.png",
+    "triggerRects": [
+      {
+        "minX": 5,
+        "minY": 6,
+        "maxX": 8,
+        "maxY": 18
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 408,
+    "offsetY": 810,
+    "width": 208,
+    "height": 132
+  },
+  {
+    "roomNum": 9,
+    "roomId": "wc_female",
+    "wallObject": "Wall_South_09_Женский_туалет",
+    "texture": "/rooms/floor-1/walls/wall_south_09_wc_female.png",
+    "triggerRects": [
+      {
+        "minX": 0,
+        "minY": 6,
+        "maxX": 5,
+        "maxY": 12
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 88,
+    "offsetY": 570,
+    "width": 336,
+    "height": 132
+  },
+  {
+    "roomNum": 8,
+    "roomId": "wc_male",
+    "wallObject": "Wall_South_08_Мужской_туалет",
+    "texture": "/rooms/floor-1/walls/wall_south_08_wc_male.png",
+    "triggerRects": [
+      {
+        "minX": 0,
+        "minY": 12,
+        "maxX": 5,
+        "maxY": 18
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 88,
+    "offsetY": 810,
+    "width": 336,
+    "height": 132
+  },
+  {
+    "roomNum": 7,
+    "roomId": "storage",
+    "wallObject": "Wall_South_07_Склад",
+    "texture": "/rooms/floor-1/walls/wall_south_07_storage.png",
+    "triggerRects": [
+      {
+        "minX": 2,
+        "minY": 18,
+        "maxX": 15,
+        "maxY": 26
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 216,
+    "offsetY": 1130,
+    "width": 843,
+    "height": 132
+  },
+  {
+    "roomNum": 5,
+    "roomId": "security",
+    "wallObject": "Wall_South_05_Комната_охраны",
+    "texture": "/rooms/floor-1/walls/wall_south_05_security.png",
+    "triggerRects": [
+      {
+        "minX": 15,
+        "minY": 18,
+        "maxX": 20,
+        "maxY": 26
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1048,
+    "offsetY": 1130,
+    "width": 336,
+    "height": 132
+  },
+  {
+    "roomNum": 6,
+    "roomId": "server_room",
+    "wallObject": "Wall_South_06_Серверная",
+    "texture": "/rooms/floor-1/walls/wall_south_06_server_room.png",
+    "triggerRects": [
+      {
+        "minX": 11,
+        "minY": 26,
+        "maxX": 21,
+        "maxY": 30
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 792,
+    "offsetY": 1290,
+    "width": 656,
+    "height": 132
+  },
+  {
+    "roomNum": 14,
+    "roomId": "inspection",
+    "wallObject": "Wall_South_14_Комната_досмотра",
+    "texture": "/rooms/floor-1/walls/wall_south_14_inspection.png",
+    "triggerRects": [
+      {
+        "minX": 20,
+        "minY": 21,
+        "maxX": 27,
+        "maxY": 26
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1368,
+    "offsetY": 1130,
+    "width": 464,
+    "height": 132
+  },
+  {
+    "roomNum": 15,
+    "roomId": "airlock",
+    "wallObject": "Wall_South_15_Шлюз",
+    "texture": "/rooms/floor-1/walls/wall_south_15_airlock.png",
+    "triggerRects": [
+      {
+        "minX": 21,
+        "minY": 26,
+        "maxX": 27,
+        "maxY": 30
+      }
+    ],
+    "fadeAlpha": 0.18,
+    "offsetX": 1432,
+    "offsetY": 1290,
+    "width": 400,
+    "height": 132
+  }
+]

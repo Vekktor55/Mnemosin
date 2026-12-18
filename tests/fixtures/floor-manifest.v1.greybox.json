@@ -1,0 +1,245 @@
+{
+  "manifestVersion": 1,
+  "floorId": "00000000-0000-4000-8000-0000000000a1",
+  "floorIndex": 1,
+  "grid": {
+    "cellsX": 8,
+    "cellsY": 6,
+    "tileWidth": 64,
+    "tileDepth": 40
+  },
+  "bounds": {
+    "minGx": 0,
+    "minGy": 0,
+    "maxGx": 7,
+    "maxGy": 5
+  },
+  "cells": [
+    { "gx": 0, "gy": 0, "walkable": false, "terrain": "wall" },
+    { "gx": 1, "gy": 0, "walkable": false, "terrain": "wall" },
+    { "gx": 2, "gy": 0, "walkable": false, "terrain": "wall" },
+    { "gx": 3, "gy": 0, "walkable": true, "terrain": "floor" },
+    { "gx": 4, "gy": 0, "walkable": true, "terrain": "floor" },
+    { "gx": 5, "gy": 0, "walkable": false, "terrain": "wall" },
+    { "gx": 6, "gy": 0, "walkable": false, "terrain": "wall" },
+    { "gx": 7, "gy": 0, "walkable": false, "terrain": "wall" },
+    { "gx": 0, "gy": 1, "walkable": false, "terrain": "wall" },
+    { "gx": 1, "gy": 1, "walkable": true, "terrain": "floor" },
+    { "gx": 2, "gy": 1, "walkable": true, "terrain": "floor" },
+    { "gx": 3, "gy": 1, "walkable": true, "terrain": "floor" },
+    { "gx": 4, "gy": 1, "walkable": true, "terrain": "floor" },
+    { "gx": 5, "gy": 1, "walkable": true, "terrain": "floor" },
+    { "gx": 6, "gy": 1, "walkable": true, "terrain": "floor" },
+    { "gx": 7, "gy": 1, "walkable": false, "terrain": "wall" },
+    { "gx": 0, "gy": 2, "walkable": false, "terrain": "wall" },
+    { "gx": 1, "gy": 2, "walkable": true, "terrain": "floor" },
+    { "gx": 2, "gy": 2, "walkable": true, "terrain": "floor" },
+    { "gx": 3, "gy": 2, "walkable": true, "terrain": "floor" },
+    { "gx": 4, "gy": 2, "walkable": false, "terrain": "wall" },
+    { "gx": 5, "gy": 2, "walkable": true, "terrain": "floor" },
+    { "gx": 6, "gy": 2, "walkable": true, "terrain": "floor" },
+    { "gx": 7, "gy": 2, "walkable": false, "terrain": "wall" },
+    { "gx": 0, "gy": 3, "walkable": false, "terrain": "wall" },
+    { "gx": 1, "gy": 3, "walkable": true, "terrain": "floor" },
+    { "gx": 2, "gy": 3, "walkable": true, "terrain": "floor" },
+    { "gx": 3, "gy": 3, "walkable": true, "terrain": "floor" },
+    { "gx": 4, "gy": 3, "walkable": true, "terrain": "floor" },
+    { "gx": 5, "gy": 3, "walkable": true, "terrain": "floor" },
+    { "gx": 6, "gy": 3, "walkable": true, "terrain": "floor" },
+    { "gx": 7, "gy": 3, "walkable": false, "terrain": "wall" },
+    { "gx": 0, "gy": 4, "walkable": false, "terrain": "wall" },
+    { "gx": 1, "gy": 4, "walkable": true, "terrain": "floor" },
+    { "gx": 2, "gy": 4, "walkable": true, "terrain": "floor" },
+    { "gx": 3, "gy": 4, "walkable": false, "terrain": "wall" },
+    { "gx": 4, "gy": 4, "walkable": false, "terrain": "wall" },
+    { "gx": 5, "gy": 4, "walkable": true, "terrain": "floor" },
+    { "gx": 6, "gy": 4, "walkable": true, "terrain": "floor" },
+    { "gx": 7, "gy": 4, "walkable": false, "terrain": "wall" },
+    { "gx": 0, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 1, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 2, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 3, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 4, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 5, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 6, "gy": 5, "walkable": false, "terrain": "wall" },
+    { "gx": 7, "gy": 5, "walkable": false, "terrain": "wall" }
+  ],
+  "edges": [
+    {
+      "from": { "gx": 3, "gy": 0 },
+      "to": { "gx": 4, "gy": 0 },
+      "blocksMovement": true,
+      "portalId": "airlock-door"
+    }
+  ],
+  "portals": [
+    {
+      "portalId": "airlock-door",
+      "kind": "door",
+      "cells": [
+        { "gx": 3, "gy": 0 },
+        { "gx": 4, "gy": 0 }
+      ],
+      "initialState": "closed"
+    }
+  ],
+  "zones": [
+    {
+      "zoneId": "zone-reception",
+      "label": "Приёмная",
+      "cells": [
+        { "gx": 1, "gy": 1 },
+        { "gx": 2, "gy": 1 },
+        { "gx": 1, "gy": 2 },
+        { "gx": 2, "gy": 2 }
+      ],
+      "rect": { "minGx": 1, "minGy": 1, "maxGx": 2, "maxGy": 2 }
+    },
+    {
+      "zoneId": "zone-lab",
+      "label": "Лаборатория",
+      "cells": [
+        { "gx": 5, "gy": 1 },
+        { "gx": 6, "gy": 1 },
+        { "gx": 5, "gy": 2 },
+        { "gx": 6, "gy": 2 }
+      ],
+      "rect": { "minGx": 5, "minGy": 1, "maxGx": 6, "maxGy": 2 }
+    },
+    {
+      "zoneId": "zone-hall",
+      "label": "Центральный холл",
+      "cells": [
+        { "gx": 2, "gy": 3 },
+        { "gx": 3, "gy": 3 },
+        { "gx": 4, "gy": 3 },
+        { "gx": 5, "gy": 3 }
+      ],
+      "rect": { "minGx": 2, "minGy": 3, "maxGx": 5, "maxGy": 3 }
+    }
+  ],
+  "spawnPoints": [
+    { "spawnId": "spawn-1", "cell": { "gx": 1, "gy": 1 }, "label": "player-1" },
+    { "spawnId": "spawn-2", "cell": { "gx": 2, "gy": 1 }, "label": "player-2" },
+    { "spawnId": "spawn-3", "cell": { "gx": 1, "gy": 2 }, "label": "player-3" },
+    { "spawnId": "spawn-4", "cell": { "gx": 2, "gy": 2 }, "label": "player-4" },
+    { "spawnId": "spawn-5", "cell": { "gx": 5, "gy": 1 }, "label": "player-5" },
+    { "spawnId": "spawn-6", "cell": { "gx": 6, "gy": 1 }, "label": "player-6" }
+  ],
+  "anchors": [
+    { "anchorId": "anchor-generator", "cell": { "gx": 5, "gy": 3 }, "kind": "generator" },
+    { "anchorId": "anchor-info-terminal", "cell": { "gx": 6, "gy": 3 }, "kind": "info_terminal" },
+    { "anchorId": "anchor-purifier", "cell": { "gx": 5, "gy": 4 }, "kind": "purifier" },
+    { "anchorId": "anchor-trash-bin", "cell": { "gx": 1, "gy": 4 }, "kind": "trash_bin" },
+    { "anchorId": "anchor-protocol-stand", "cell": { "gx": 6, "gy": 2 }, "kind": "protocol_stand" },
+    { "anchorId": "anchor-airlock-door", "cell": { "gx": 3, "gy": 0 }, "kind": "airlock_door" },
+    { "anchorId": "anchor-evacuation-zone", "cell": { "gx": 4, "gy": 0 }, "kind": "evacuation_zone" },
+    {
+      "anchorId": "anchor-task-hold",
+      "cell": { "gx": 4, "gy": 3 },
+      "kind": "task",
+      "taskId": "task-hold-generator"
+    },
+    {
+      "anchorId": "anchor-task-pickup",
+      "cell": { "gx": 1, "gy": 3 },
+      "kind": "task",
+      "taskId": "task-pickup-insert"
+    },
+    {
+      "anchorId": "anchor-supply-crate",
+      "cell": { "gx": 2, "gy": 3 },
+      "kind": "task",
+      "taskId": "task-pickup-insert"
+    },
+    {
+      "anchorId": "anchor-task-keypad",
+      "cell": { "gx": 6, "gy": 4 },
+      "kind": "task",
+      "taskId": "task-keypad-access"
+    },
+    {
+      "anchorId": "anchor-task-read",
+      "cell": { "gx": 2, "gy": 4 },
+      "kind": "task",
+      "taskId": "task-read-protocol"
+    }
+  ],
+  "tasks": [
+    {
+      "primitive": "hold",
+      "taskId": "task-hold-generator",
+      "title": "Обслуживание генератора",
+      "anchorId": "anchor-task-hold",
+      "proximityRadius": 1.5,
+      "durationMs": 5000,
+      "availability": { "requiresGeneratorPower": false }
+    },
+    {
+      "primitive": "pickup_insert",
+      "taskId": "task-pickup-insert",
+      "title": "Передача шприца в установку",
+      "anchorId": "anchor-task-pickup",
+      "proximityRadius": 1.5,
+      "sourceAnchorId": "anchor-supply-crate",
+      "targetAnchorId": "anchor-purifier",
+      "itemId": "item-syringe",
+      "durationMs": 2000,
+      "availability": { "requiresGeneratorPower": true, "requiredItemId": "item-syringe" }
+    },
+    {
+      "primitive": "keypad",
+      "taskId": "task-keypad-access",
+      "title": "Доступ в помещение",
+      "anchorId": "anchor-task-keypad",
+      "proximityRadius": 1,
+      "targetAnchorId": "anchor-task-keypad",
+      "sequence": ["4", "2", "1", "7"]
+    },
+    {
+      "primitive": "read",
+      "taskId": "task-read-protocol",
+      "title": "Изучение протокола",
+      "anchorId": "anchor-task-read",
+      "proximityRadius": 1.5,
+      "targetAnchorId": "anchor-protocol-stand",
+      "contentRef": "protocol.standing-orders.v1"
+    }
+  ],
+  "lights": [
+    {
+      "lightId": "light-generator-zone",
+      "cell": { "gx": 5, "gy": 3 },
+      "radius": 6,
+      "intensity": 1,
+      "color": [1, 0.94, 0.82],
+      "generatorPowered": true,
+      "generatorAnchorId": "anchor-generator"
+    },
+    {
+      "lightId": "light-terminal-zone",
+      "cell": { "gx": 6, "gy": 3 },
+      "radius": 4,
+      "intensity": 0.9,
+      "color": [0.82, 0.9, 1],
+      "generatorPowered": true,
+      "generatorAnchorId": "anchor-generator"
+    },
+    {
+      "lightId": "light-hall-west",
+      "cell": { "gx": 2, "gy": 3 },
+      "radius": 4,
+      "intensity": 0.8,
+      "color": [0.9, 0.9, 0.95]
+    },
+    {
+      "lightId": "light-airlock",
+      "cell": { "gx": 4, "gy": 0 },
+      "radius": 3,
+      "intensity": 0.7,
+      "color": [0.85, 0.9, 1],
+      "generatorPowered": true,
+      "generatorAnchorId": "anchor-generator"
+    }
+  ]
+}

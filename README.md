@@ -93,9 +93,18 @@ dependency-cruiser (`.dependency-cruiser.cjs`), arch-тесты
 
 ## Документация
 
+**Актуальная документация прототипа v1:**
+
+- `docs/GAME_DESIGN_V1.md` — **источник истины по геймдизайну v1**: роли, инвентарь, шприцы, приборы, саботаж, границы Post-v1.
+- `docs/MATCH_LIFECYCLE.md` — фазы цикла v1 (`lobby → floor_active → evacuation → airlock → postgame_guess → postgame_reveal`), шлюз, условия окончания, двухшаговый финал.
+- `docs/IMPLEMENTATION_ROADMAP.md` — план работ и два параллельных трека: Трек A (агент, серверные механики) и Трек B (автор, графика и наполнение).
+- `docs/ARCHITECTURE.md` — журнал инженерных решений (D294–D302), правила зависимостей.
+- `docs/SYSTEM_ARCHITECTURE.md`, `docs/HOT_COLD_DESIGN.md`, `docs/WORLD_SIMULATION.md`, `docs/NETWORK_PROTOCOL.md` — слои, HOT/COLD-граница, серверная симуляция и сетевой контракт.
+
+**Историческая документация этапа 1:**
+
 - `docs/ROADMAP.md` — 3 этапа, границы «входит/не входит», 40 критериев приёмки, ворота.
 - `docs/SPEC_STAGE1.md` — спецификация этапа 1 по факту реализации (протоколы, модели, A1.1–A1.16, D113–D127).
-- `docs/ARCHITECTURE.md` — журнал решений (D113–D287+), структура, правила зависимостей, отличия от v3.
 - `docs/DEV_PLAN_STAGE1..3.md` — промпты разработки; `docs/AUDIT.md`, `docs/CONTRACTS_CHANGELOG.md`.
 - `docs/RUN_ON_YOUR_PC.md` — подробный локальный прогон.
 

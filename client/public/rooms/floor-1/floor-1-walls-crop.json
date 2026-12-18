@@ -1,0 +1,122 @@
+{
+  "Wall_South_01_Холл": {
+    "offsetX": 1240,
+    "offsetY": 450,
+    "width": 336,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_02_Комната_ожидания": {
+    "offsetX": 1629,
+    "offsetY": 690,
+    "width": 523,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_03_Ресепшен": {
+    "offsetX": 1048,
+    "offsetY": 690,
+    "width": 592,
+    "height": 252,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_04_Комната_администратора": {
+    "offsetX": 1368,
+    "offsetY": 930,
+    "width": 464,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_05_Комната_охраны": {
+    "offsetX": 1048,
+    "offsetY": 1130,
+    "width": 336,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_06_Серверная": {
+    "offsetX": 792,
+    "offsetY": 1290,
+    "width": 656,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_07_Склад": {
+    "offsetX": 216,
+    "offsetY": 1130,
+    "width": 843,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_08_Мужской_туалет": {
+    "offsetX": 88,
+    "offsetY": 810,
+    "width": 336,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_09_Женский_туалет": {
+    "offsetX": 88,
+    "offsetY": 570,
+    "width": 336,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_10_Буфет": {
+    "offsetX": 600,
+    "offsetY": 810,
+    "width": 464,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_11_Гардероб": {
+    "offsetX": 600,
+    "offsetY": 450,
+    "width": 464,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_12_Коридор_Запад": {
+    "offsetX": 408,
+    "offsetY": 810,
+    "width": 208,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_13_Коридор_Север": {
+    "offsetX": 1053,
+    "offsetY": 450,
+    "width": 203,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_14_Комната_досмотра": {
+    "offsetX": 1368,
+    "offsetY": 1130,
+    "width": 464,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  },
+  "Wall_South_15_Шлюз": {
+    "offsetX": 1432,
+    "offsetY": 1290,
+    "width": 400,
+    "height": 132,
+    "canvasWidth": 2240,
+    "canvasHeight": 1512
+  }
+}

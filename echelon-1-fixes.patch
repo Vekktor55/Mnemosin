@@ -1,0 +1,1792 @@
+diff --git a/apps/server/src/v1-session.ts b/apps/server/src/v1-session.ts
+index 8ed642c..ab7ec92 100644
+--- a/apps/server/src/v1-session.ts
++++ b/apps/server/src/v1-session.ts
+@@ -94,6 +94,7 @@ export class V1Session implements WsV1MatchPort {
+   private readonly attachments = new Map<ParticipantId, WsV1Attachment>();
+   private readonly pendingProtocolReads = new Map<ParticipantId, PendingProtocolRead>();
+   private readonly scanCompletions: V1ScanCompletion[] = [];
++  private scanSeq = 0;
+   private started = false;
+   private lastNowMs: number | null = null;
+   private currentFloorIndex = 1;
+@@ -163,7 +164,9 @@ export class V1Session implements WsV1MatchPort {
+     this.attachments.set(attachment.participantId, attachment);
+     const now = this.ensureStarted(nowMs);
+     this.publishParticipant(attachment, now);
+-    this.markPublished(now);
++    if (!this.hasPublishedState) {
++      this.markPublished(now);
++    }
+   }
+ 
+   detach(participantId: ParticipantId, connectionId: string): void {
+@@ -184,6 +187,7 @@ export class V1Session implements WsV1MatchPort {
+     try {
+       this.requireKnownParticipant(participantId);
+       this.routeCommand(participantId, message, now);
++      this.publishAll(now);
+     } catch (error) {
+       if (error instanceof V1CommandRejected) {
+         this.sendError(participantId, 'INPUT_INVALID', 'v1.command_rejected', false, error.message);
+@@ -194,7 +198,6 @@ export class V1Session implements WsV1MatchPort {
+         this.sendError(participantId, 'INTERNAL_ERROR', 'v1.internal_error', true);
+       }
+     }
+-    this.publishAll(now);
+   }
+ 
+   tick(players: readonly WsHotPlayerState[], nowMs: number): void {
+@@ -217,7 +220,11 @@ export class V1Session implements WsV1MatchPort {
+       this.refreshFloorCache(floorIndex);
+     }
+     this.mechanics.tick(now);
+-    this.scanCompletions.push(...this.mechanics.drainScanCompletions());
++    const drainedScans = this.mechanics.drainScanCompletions();
++    if (drainedScans.length > 0) {
++      this.scanSeq += drainedScans.length;
++      this.scanCompletions.push(...drainedScans);
++    }
+     if (this.scanCompletions.length > this.config.maxScanResults) {
+       this.scanCompletions.splice(0, this.scanCompletions.length - this.config.maxScanResults);
+     }
+@@ -230,7 +237,7 @@ export class V1Session implements WsV1MatchPort {
+     const [hashA, hashB] = this.computeStateHash();
+     const changed = !this.hasPublishedState || hashA !== this.lastPublishedHashA || hashB !== this.lastPublishedHashB;
+     const throttled = this.needsPeriodicPublish() && now - this.lastPublishedAtMs >= this.publishThrottleMs;
+-    if (changed || throttled) this.publishAll(now);
++    if (changed || throttled) this.publishAll(now, [hashA, hashB]);
+   }
+ 
+   close(): void {
+@@ -287,6 +294,13 @@ export class V1Session implements WsV1MatchPort {
+       case 'match:postgame:guess': {
+         const result = this.lifecycle.submitGuess(participantId, message.payload.guess, nowMs);
+         this.sendEvent(participantId, 'match:postgame:guess:ack', { accepted: result.submitted > 0 });
++        const state = this.lifecycle.getState();
++        if (result.submitted >= state.participants.length && state.phase === 'postgame_guess') {
++          const revealPayload = this.lifecycle.reveal(nowMs);
++          for (const attachment of [...this.attachments.values()]) {
++            this.sendEvent(attachment.participantId, 'match:postgame:reveal', revealPayload);
++          }
++        }
+         return;
+       }
+     }
+@@ -409,6 +423,19 @@ export class V1Session implements WsV1MatchPort {
+       this.sendItemAck(participantId, result);
+       return;
+     }
++    const anchor = this.mechanics.getCurrentManifest()?.anchors.find((candidate) => candidate.anchorId === anchorId);
++    if (anchor?.kind === 'evacuation_zone') {
++      const player = this.mechanics.getPlayer(participantId);
++      if (player?.inventory.activeSlot.kind !== 'syringe' || player.inventory.activeSlot.syringeId !== itemId) {
++        throw new V1CommandRejected('syringe_not_held');
++      }
++      const delivery = this.mechanics.deliverCleanSyringe(itemId, nowMs);
++      if (delivery.outcome !== 'delivered') {
++        throw new V1CommandRejected(delivery.reason ?? 'delivery_rejected');
++      }
++      this.sendItemAck(participantId, { outcome: 'inserted', itemId });
++      return;
++    }
+     const result = this.mechanics.insertTaskItem(participantId, anchorId, itemId, nowMs);
+     if (!result.ok) throw new V1CommandRejected(result.reason ?? 'insert_rejected');
+     this.sendItemAck(participantId, { outcome: 'inserted', itemId });
+@@ -503,19 +530,19 @@ export class V1Session implements WsV1MatchPort {
+     this.sendEvent(participantId, 'scene:hold:result', { anchorId: hold.anchorId, outcome });
+   }
+ 
+-  private publishAll(nowMs: number): void {
++  private publishAll(nowMs: number, precomputedHash?: readonly [number, number]): void {
+     if (this.attachments.size > 0) {
+       const shared = this.buildSharedPublishState();
+       for (const attachment of [...this.attachments.values()]) {
+         this.publishParticipant(attachment, nowMs, shared);
+       }
+     }
+-    this.markPublished(nowMs);
++    this.markPublished(nowMs, precomputedHash);
+   }
+ 
+   /** Отметка факта публикации: базовый хеш состояния и время последней рассылки. */
+-  private markPublished(nowMs: number): void {
+-    const [hashA, hashB] = this.computeStateHash();
++  private markPublished(nowMs: number, precomputedHash?: readonly [number, number]): void {
++    const [hashA, hashB] = precomputedHash ?? this.computeStateHash();
+     this.hasPublishedState = true;
+     this.lastPublishedHashA = hashA;
+     this.lastPublishedHashB = hashB;
+@@ -584,9 +611,13 @@ export class V1Session implements WsV1MatchPort {
+       mixInt(player.symptomsActive ? 1 : 0);
+       mixSlot(player.inventory.activeSlot, mixStr);
+       mixSlot(player.inventory.hiddenSlot, mixStr);
+-      const flags = this.perception.getFlags(player.participantId);
+-      mixInt(flags.length);
+-      for (const flag of flags) mixStr(flag.distortionId);
++      const labels = this.perception.getAnchorLabels(player.participantId);
++      const labelKeys = Object.keys(labels);
++      mixInt(labelKeys.length);
++      for (const key of labelKeys) {
++        mixStr(key);
++        mixStr(labels[key]!);
++      }
+     }
+ 
+     mixInt(world.transfers.size);
+@@ -599,7 +630,7 @@ export class V1Session implements WsV1MatchPort {
+     mixStr(world.generator.status);
+     mixInt(world.terminalLog.length);
+     mixInt(world.completedTaskIds.size);
+-    mixInt(this.scanCompletions.length);
++    mixInt(this.scanSeq);
+ 
+     return [hA | 0, hB | 0];
+   }
+@@ -640,6 +671,19 @@ export class V1Session implements WsV1MatchPort {
+    * Общая (публичная) часть рассылки: строится и сериализуется один раз на тик
+    * до цикла по получателям, вместо N повторных `buildPublicView` + `JSON.stringify`.
+    */
++  /** Готовые подписи якорей этажа для участника (одинаковая форма карты у всех игроков). */
++  private buildAnchorLabelsFor(participantId: ParticipantId): Readonly<Record<string, string>> {
++    const labels: Record<string, string> = {};
++    for (const anchor of this.cachedAnchors) {
++      if (anchor.label !== undefined) labels[anchor.anchorId] = anchor.label;
++    }
++    const overrides = this.perception.getAnchorLabels(participantId);
++    for (const [anchorId, label] of Object.entries(overrides)) {
++      labels[anchorId] = label;
++    }
++    return labels;
++  }
++
+   private buildSharedPublishState() {
+     const matchState = this.lifecycle.getState();
+     const world = this.mechanics.getWorldState();
+@@ -672,7 +716,7 @@ export class V1Session implements WsV1MatchPort {
+         participant.status === 'active'
+           ? {
+               ...buildPlayerView(world, matchState, participantId, {
+-                distortions: this.perception.getFlags(participantId),
++                anchorLabels: this.buildAnchorLabelsFor(participantId),
+                 scanResults: this.scanCompletions,
+               }),
+               hold: this.ownHold(participantId),
+diff --git a/client/src/components/v1/V1Hud.svelte b/client/src/components/v1/V1Hud.svelte
+index c674762..8c8e2e9 100644
+--- a/client/src/components/v1/V1Hud.svelte
++++ b/client/src/components/v1/V1Hud.svelte
+@@ -145,10 +145,7 @@
+   }
+ 
+   function substitutedLabel(view: V1RealtimePlayerView, anchorId: string, fallback: string): string {
+-    const distortion = view.distortions.find(
+-      (flag) => flag.kind === 'action_label_substitution' && flag.payload.anchorId === anchorId,
+-    );
+-    return distortion?.kind === 'action_label_substitution' ? distortion.payload.displayedLabel : fallback;
++    return view.anchorLabels[anchorId] ?? fallback;
+   }
+ 
+   function nearestActionLabel(): string {
+diff --git a/client/src/game-world/GameWorld.ts b/client/src/game-world/GameWorld.ts
+index ffb2150..a932487 100644
+--- a/client/src/game-world/GameWorld.ts
++++ b/client/src/game-world/GameWorld.ts
+@@ -27,6 +27,7 @@ import {
+   type PlayerSceneEntity,
+   type SceneDeltaPayload,
+   type SceneKeyframePayload,
++  type SceneObject,
+   type SceneInputAckMessage,
+ } from '@mnemosin/contracts';
+ 
+@@ -94,7 +95,12 @@ export class GameWorld {
+   private ownParticipantId: string | null = null;
+   private doorPortalState: 'open' | 'closed' | 'locked' | null = null;
+   private readonly lastRemotePositions = new Map<string, { x: number; y: number }>();
++  private readonly sceneObjects = new Map<string, SceneObject>();
+   private serverClockOffsetMs = 0;
++  private hasServerClockOffset = false;
++  private lastInputSentAt = Number.NEGATIVE_INFINITY;
++  private pendingDirectionChange = false;
++  private disposed = false;
+   private inputSendTimer: ReturnType<typeof setInterval> | null = null;
+   private frameHandle: number | null = null;
+   private lastFrameAt = 0;
+@@ -160,10 +166,14 @@ export class GameWorld {
+     // Идемпотентно: подписка должна существовать до любого входящего кадра.
+     this.attach();
+ 
++    if (this.disposed) return;
++
+     // Загружаем визуальные данные этажа (включая коллизионную геометрию)
+     const visuals = await loadFloorVisuals(fetch);
++    if (this.disposed) return;
+     if (visuals !== null) {
+       await this.renderer.setFloorVisuals(visuals);
++      if (this.disposed) return;
+       // Инициализируем клиентский мир коллизий
+       if (visuals.collisionWorld) {
+         setCollisionWorld(visuals.collisionWorld);
+@@ -174,6 +184,7 @@ export class GameWorld {
+       // P03-fallback: baked-комната без клиентских коллизий
+       await this.renderer.init(this.parent);
+     }
++    if (this.disposed) return;
+ 
+     this.rendererReady = true;
+     this.flushPendingKeyframe();
+@@ -181,7 +192,10 @@ export class GameWorld {
+ 
+     this.inputSendTimer = setInterval(() => {
+       const direction = this.input.current();
+-      if (direction.directionX !== 0 || direction.directionY !== 0) this.transmitInput(direction);
++      if (direction.directionX !== 0 || direction.directionY !== 0 || this.pendingDirectionChange) {
++        this.pendingDirectionChange = false;
++        this.transmitInput(direction);
++      }
+     }, INPUT_SEND_INTERVAL_MS);
+ 
+     this.lastFrameAt = performance.now();
+@@ -197,6 +211,9 @@ export class GameWorld {
+   }
+ 
+   destroy(): void {
++    this.disposed = true;
++    this.pendingDirectionChange = false;
++    this.lastInputSentAt = Number.NEGATIVE_INFINITY;
+     if (this.frameHandle !== null) this.frameScheduler.cancel(this.frameHandle);
+     this.frameHandle = null;
+     if (this.inputSendTimer !== null) clearInterval(this.inputSendTimer);
+@@ -222,6 +239,10 @@ export class GameWorld {
+     this.lastResyncRequestAt = null;
+     this.ownParticipantId = payload.actorId;
+     this.doorPortalState = null;
++    this.sceneObjects.clear();
++    this.hasServerClockOffset = false;
++    this.lastInputSentAt = Number.NEGATIVE_INFINITY;
++    this.pendingDirectionChange = false;
+     this.interpolation.reset();
+     this.lastRemotePositions.clear();
+     this.prediction = null;
+@@ -244,6 +265,13 @@ export class GameWorld {
+     this.interpolation.reset();
+     this.prediction = this.newPredictionFromKeyframe(keyframe);
+     this.applyProjection(keyframe.projection.entities, keyframe.simulationTick, keyframe.serverTimeMs);
++    this.sceneObjects.clear();
++    for (const object of keyframe.projection.objects) {
++      this.sceneObjects.set(object.objectId, object);
++      if (object.portalState !== undefined) {
++        updatePortalState(object.objectId, object.portalState);
++      }
++    }
+     this.renderer.setSceneObjects(keyframe.projection.objects);
+     this.doorPortalState =
+       keyframe.projection.objects.find((object) => object.portalState !== undefined)?.portalState ?? null;
+@@ -274,12 +302,25 @@ export class GameWorld {
+       this.lastRemotePositions.delete(participantId);
+       this.renderer.removePlayer(participantId);
+     }
+-    // Обновляем состояния порталов для клиентских коллизий
++    // Обновляем состояния объектов и порталов (коллизии + визуал рендерера)
++    let objectsChanged = false;
+     for (const object of delta.objectUpserts) {
++      this.sceneObjects.set(object.objectId, object);
++      objectsChanged = true;
+       if (object.portalState !== undefined) {
+         updatePortalState(object.objectId, object.portalState);
+       }
+     }
++    for (const objectId of delta.objectRemovals) {
++      if (this.sceneObjects.delete(objectId)) {
++        objectsChanged = true;
++      }
++    }
++    if (objectsChanged) {
++      const currentObjects = [...this.sceneObjects.values()];
++      this.renderer.setSceneObjects(currentObjects);
++      this.doorPortalState = currentObjects.find((object) => object.portalState !== undefined)?.portalState ?? null;
++    }
+     if (delta.ownActorState !== undefined && this.prediction !== null) {
+       this.prediction.reset(delta.ownActorState.position);
+     }
+@@ -343,14 +384,21 @@ export class GameWorld {
+ 
+   private onDirectionChange(): void {
+     const direction = this.input.current();
+-    this.inputChangedAt = performance.now();
+-    this.transmitInput(direction);
++    const now = performance.now();
++    this.inputChangedAt = now;
++    if (now - this.lastInputSentAt >= INPUT_SEND_INTERVAL_MS) {
++      this.pendingDirectionChange = false;
++      this.transmitInput(direction);
++    } else {
++      this.pendingDirectionChange = true;
++    }
+   }
+ 
+   private transmitInput(direction: MovementInput): void {
+     if (!this.ws.isReady()) return;
+     const info = this.ws.getConnectionInfo();
+     if (info === null || this.prediction === null) return;
++    this.lastInputSentAt = performance.now();
+     const sequence = this.prediction.onInput(direction);
+     this.ws.send('scene:input', {
+       inputStreamId: InputStreamId.parse(info.inputStreamId),
+@@ -429,7 +477,13 @@ export class GameWorld {
+   }
+ 
+   private syncServerClock(serverTimeMs: number): void {
+-    this.serverClockOffsetMs = serverTimeMs - performance.now();
++    const sample = serverTimeMs - performance.now();
++    if (!this.hasServerClockOffset || Math.abs(sample - this.serverClockOffsetMs) > 500) {
++      this.serverClockOffsetMs = sample;
++      this.hasServerClockOffset = true;
++      return;
++    }
++    this.serverClockOffsetMs = this.serverClockOffsetMs * 0.9 + sample * 0.1;
+   }
+ 
+   private setReady(playerCount: number): void {
+diff --git a/client/src/game-world/collision.ts b/client/src/game-world/collision.ts
+index 3d3e7a4..73ff77a 100644
+--- a/client/src/game-world/collision.ts
++++ b/client/src/game-world/collision.ts
+@@ -421,7 +421,9 @@ export function setCollisionWorld(world: ClientCollisionWorld): void {
+ export function updatePortalState(portalId: string, state: PortalState): void {
+   const world = currentWorld;
+   if (world === null) return;
+-  const portal = world.portals.find((candidate) => candidate.portalId === portalId);
++  const portal = world.portals.find(
++    (candidate) => candidate.portalId === portalId || candidate.stateObjectId === portalId,
++  );
+   if (portal === undefined) return;
+   portal.state = state;
+   setCollisionWorld(world);
+diff --git a/client/src/game-world/pixi/PixiRenderer.ts b/client/src/game-world/pixi/PixiRenderer.ts
+index 695f9a2..8dbf22e 100644
+--- a/client/src/game-world/pixi/PixiRenderer.ts
++++ b/client/src/game-world/pixi/PixiRenderer.ts
+@@ -517,7 +517,6 @@ export class PixiRenderer {
+   // Визуальные данные этажа (Трек B): фон-текстура и прозрачные южные стены.
+   private floorVisuals: FloorVisualsPayload | null = null;
+   private backgroundSprite: Sprite | null = null;
+-  private occlusionLayer: Container | null = null;
+   private readonly occlusionSprites = new Map<
+     string,
+     { readonly sprite: Sprite; readonly wall: FloorOcclusionWall; alpha: number }
+@@ -671,7 +670,7 @@ export class PixiRenderer {
+         entry.radius = radius;
+       }
+       entry.marker.position.set(...this.toPositionArgs(this.projection.worldToScreen(object.position)));
+-      entry.marker.zIndex = this.sortKey(object.position) + 0.5;
++      entry.marker.zIndex = Math.round(this.sortKey(object.position) * 100);
+     }
+     for (const [objectId, entry] of this.sceneObjectSprites) {
+       if (!this.activeSceneObjectIds.has(objectId)) {
+@@ -863,7 +862,7 @@ export class PixiRenderer {
+     this.charAoSource = null;
+     this.lastRenderAt = 0;
+     this.elapsedSec = 0;
+-    this.app?.destroy(true, { children: true, texture: true });
++    this.app?.destroy(true, { children: true, texture: false });
+     this.app = null;
+     this.world = null;
+   }
+@@ -1821,14 +1820,11 @@ export class PixiRenderer {
+       }
+     }
+ 
+-    // 4. Слой южных стен — в общем контейнере с игроками для правильной Y-сортировки.
++    // 4. Южные стены добавляются напрямую в this.world (без промежуточного контейнера),
++    // чтобы их zIndex (Math.round(sortY * 100) + 1) реально сортировался с игроками.
+     this.clearOcclusionLayer();
+     if (visuals.occlusionWalls.length > 0 && this.world !== null) {
+-      const layer = new Container();
+-      // Не задаём layer.zIndex — стены и игроки будут в одном контейнере с sortableChildren = true
+-      // zIndex будет вычисляться динамически на каждом кадре через computeWallSortY
+-      this.world.addChild(layer);
+-      this.occlusionLayer = layer;
++      const referenceX = this.ownPlayerPosition?.x ?? 0;
+       for (const wall of visuals.occlusionWalls) {
+         const texture = (await Assets.load(wall.texture)) as Texture;
+         texture.source.scaleMode = 'nearest';
+@@ -1842,7 +1838,8 @@ export class PixiRenderer {
+         if (wall.width !== undefined) sprite.width = wall.width;
+         if (wall.height !== undefined) sprite.height = wall.height;
+         sprite.alpha = 1;
+-        layer.addChild(sprite);
++        sprite.zIndex = Math.round(computeWallSortY(wall.triggerRects, referenceX) * 100) + 1;
++        this.world.addChild(sprite);
+         this.occlusionSprites.set(wall.roomId, { sprite, wall, alpha: 1 });
+       }
+       this.occlusionWalls = visuals.occlusionWalls.slice();
+@@ -1877,8 +1874,6 @@ export class PixiRenderer {
+     this.lastOcclusionPlayerX = Number.NaN;
+     this.lastOcclusionPlayerY = Number.NaN;
+     this.occlusionSettled = false;
+-    this.occlusionLayer?.destroy({ children: true });
+-    this.occlusionLayer = null;
+   }
+ 
+   /**
+diff --git a/core/src/match/lifecycle.ts b/core/src/match/lifecycle.ts
+index 520b9e6..482d636 100644
+--- a/core/src/match/lifecycle.ts
++++ b/core/src/match/lifecycle.ts
+@@ -243,16 +243,33 @@ export class V1MatchLifecycle {
+       }
+     }
+     this.votes.set(participantId, vote);
+-    this.recomputeVoteState();
+-    if (this.voteState.votesFor >= this.voteState.threshold) {
+-      this.resolveVote('ejected', this.firstEjectTarget(), nowMs);
+-    } else if (this.voteState.votesAgainst >= this.voteState.threshold) {
++    const tally = this.recomputeVoteState();
++    const activeCount = this.activeParticipantIds().length;
++    const remainingVoters = Math.max(0, activeCount - this.votes.size);
++    if (tally.leaderId !== null && tally.leaderVotes >= this.voteState.threshold) {
++      this.resolveVote('ejected', tally.leaderId, nowMs);
++    } else if (
++      tally.skipVotes >= this.voteState.threshold ||
++      remainingVoters === 0 ||
++      (tally.leaderVotes > 0 && tally.leaderVotes + remainingVoters < this.voteState.threshold)
++    ) {
+       this.resolveVote('skipped', null, nowMs);
+     }
+     return this.finish(begin);
+   }
+ 
+-  /** Доставка чистого шприца на финальный этаж (шаг к победеде мирных). */
++  /** Заражение шприца предателем: уменьшает число доступных чистых шприцов. */
++  reportSyringeContaminated(nowMs: number): V1TransitionResult {
++    const begin = this.begin(nowMs);
++    if (this.matchResult !== null) {
++      return this.finish(begin);
++    }
++    this.contaminatedSyringes += 1;
++    this.pushTimeline('syringe_contaminated', 'Шприц заражён');
++    return this.finish(begin);
++  }
++
++  /** Доставка чистого шприца на финальный этаж (шаг к победе мирных). */
+   reportCleanSyringeDelivered(nowMs: number): V1TransitionResult {
+     const begin = this.begin(nowMs);
+     this.requirePlayablePhase('reportCleanSyringeDelivered');
+@@ -593,22 +610,36 @@ export class V1MatchLifecycle {
+     return Math.max(1, Math.floor(active / 2) + 1);
+   }
+ 
+-  private recomputeVoteState(): void {
+-    const votes = [...this.votes.values()];
++  private recomputeVoteState(): {
++    readonly leaderId: ParticipantId | null;
++    readonly leaderVotes: number;
++    readonly skipVotes: number;
++  } {
++    const ejectCounts = new Map<ParticipantId, number>();
++    let skipVotes = 0;
++    for (const vote of this.votes.values()) {
++      if (vote.action === 'skip') {
++        skipVotes += 1;
++      } else if (vote.action === 'eject' && vote.targetParticipantId !== undefined) {
++        ejectCounts.set(vote.targetParticipantId, (ejectCounts.get(vote.targetParticipantId) ?? 0) + 1);
++      }
++    }
++    let leaderId: ParticipantId | null = null;
++    let leaderVotes = 0;
++    for (const [targetId, count] of ejectCounts) {
++      if (count > leaderVotes) {
++        leaderVotes = count;
++        leaderId = targetId;
++      }
++    }
+     this.voteState = {
+       status: 'open',
+       action: null,
+-      votesFor: votes.filter((vote) => vote.action === 'eject').length,
+-      votesAgainst: votes.filter((vote) => vote.action === 'skip').length,
++      votesFor: leaderVotes,
++      votesAgainst: skipVotes,
+       threshold: this.voteThreshold(),
+     };
+-  }
+-
+-  private firstEjectTarget(): ParticipantId | null {
+-    for (const vote of this.votes.values()) {
+-      if (vote.action === 'eject' && vote.targetParticipantId !== undefined) return vote.targetParticipantId;
+-    }
+-    return null;
++    return { leaderId, leaderVotes, skipVotes };
+   }
+ 
+   private resolveVote(outcome: 'ejected' | 'skipped', target: ParticipantId | null, nowMs: number): void {
+@@ -730,12 +761,9 @@ export class V1MatchLifecycle {
+     });
+   }
+ 
+-  /** Хронология 4–6 событий: первые четыре и два последних (финал сохраняется). */
++  /** Хронология до 6 событий: при > 6 сохраняются первые четыре и два последних. */
+   private buildTimeline(): V1TimelineEvent[] {
+     const events = [...this.timeline];
+-    if (events.length < 4) {
+-      throw new AppError('CONFLICT', 'Timeline requires at least 4 key events', { count: events.length });
+-    }
+     if (events.length <= 6) return events;
+     return [...events.slice(0, 4), ...events.slice(events.length - 2)];
+   }
+diff --git a/core/src/v1/mechanics.ts b/core/src/v1/mechanics.ts
+index 40084e0..5ab0317 100644
+--- a/core/src/v1/mechanics.ts
++++ b/core/src/v1/mechanics.ts
+@@ -213,7 +213,20 @@ export class V1Mechanics {
+   startFloor(floorIndex: number, nowMs: number): void {
+     this.world.currentFloorIndex = floorIndex;
+     this.world.contaminationsThisFloor = 0;
++    this.world.holds.clear();
++    this.world.scans.clear();
++    this.world.transfers.clear();
++    this.world.completedTaskIds.clear();
++    this.world.taskRuntime.clear();
++
++    const manifest = this.manifestForFloor(floorIndex);
++    this.world.generator.anchorId =
++      manifest?.anchors.find((anchor) => anchor.kind === 'generator')?.anchorId ?? 'generator';
++    this.world.purifier.anchorId =
++      manifest?.anchors.find((anchor) => anchor.kind === 'purifier')?.anchorId ?? 'purifier';
++
+     resetScanCountersForFloor(this.world);
++    this.syncParticipantStatuses();
+     for (const player of this.world.players.values()) {
+       advanceRoleAwareness(player, floorIndex);
+     }
+@@ -233,6 +246,7 @@ export class V1Mechanics {
+   tick(nowMs: number): void {
+     const elapsedMs = Math.max(0, nowMs - this.lastTickMs);
+     this.lastTickMs = nowMs;
++    this.syncParticipantStatuses();
+     this.syncIssuedSyringes();
+ 
+     tickGeneratorCooldown(this.world, elapsedMs);
+@@ -241,7 +255,7 @@ export class V1Mechanics {
+ 
+     const purifier = tickPurifier(this.world, elapsedMs, this.powerAvailable());
+     if (purifier.completed) {
+-      this.appendTerminal('purifier_completed', 'Очистка шприца завершена', nowMs);
++      this.appendTerminal('purifier_completed', 'Очистка шприца завершена', nowMs, this.world.purifier.anchorId);
+       this.reportTimeline('purifier_completed', 'Шприц очищен', nowMs);
+     }
+     tickSyringeSymptoms(this.world, nowMs);
+@@ -422,7 +436,10 @@ export class V1Mechanics {
+     const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
+     if (!availability.ok) return availability;
+     const result = submitKeypadSequence(this.world, participantId, task, sequence, nowMs);
+-    if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
++    if (result.ok) {
++      this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, task.anchorId);
++      this.checkFloorTasksCompleted(nowMs);
++    }
+     return result;
+   }
+ 
+@@ -441,7 +458,10 @@ export class V1Mechanics {
+     const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
+     if (!availability.ok) return availability;
+     const result = readAnchor(this.world, participantId, manifest, anchorId, nowMs);
+-    if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
++    if (result.ok) {
++      this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, anchorId);
++      this.checkFloorTasksCompleted(nowMs);
++    }
+     return result;
+   }
+ 
+@@ -462,7 +482,10 @@ export class V1Mechanics {
+     const availability = checkTaskAvailability(this.world, participantId, task, this.powerAvailable());
+     if (!availability.ok) return availability;
+     const result = insertTaskItem(this.world, participantId, manifest, anchorId, itemId, nowMs);
+-    if (result.ok) this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
++    if (result.ok) {
++      this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, anchorId);
++      this.checkFloorTasksCompleted(nowMs);
++    }
+     return result;
+   }
+ 
+@@ -594,7 +617,7 @@ export class V1Mechanics {
+     });
+     if (custom !== undefined && custom.handled) {
+       if (custom.terminalEventKind !== undefined && custom.terminalSummary !== undefined) {
+-        this.appendTerminal(custom.terminalEventKind, custom.terminalSummary, nowMs);
++        this.appendTerminal(custom.terminalEventKind, custom.terminalSummary, nowMs, hold.anchorId);
+       }
+       if (custom.timelineKind !== undefined && custom.timelineSummary !== undefined) {
+         this.reportTimeline(custom.timelineKind, custom.timelineSummary, nowMs);
+@@ -605,13 +628,13 @@ export class V1Mechanics {
+     switch (hold.holdKind) {
+       case 'repair_generator': {
+         const result = repairGenerator(this.world, hold.participantId, nowMs, this.config.generatorSabotageCooldownMs);
+-        if (result.ok) this.appendTerminal('power_restored', 'Питание восстановлено', nowMs);
++        if (result.ok) this.appendTerminal('power_restored', 'Питание восстановлено', nowMs, hold.anchorId);
+         return;
+       }
+       case 'sabotage_generator': {
+         const result = sabotageGenerator(this.world, hold.participantId, nowMs);
+         if (result.ok) {
+-          this.appendTerminal('generator_sabotage', 'Отключено питание генератора', nowMs);
++          this.appendTerminal('generator_sabotage', 'Отключено питание генератора', nowMs, hold.anchorId);
+           this.reportTimeline('generator_sabotaged', 'Отключено питание генератора', nowMs);
+         }
+         return;
+@@ -641,7 +664,7 @@ export class V1Mechanics {
+         const result = contaminateSyringe(this.world, hold.participantId, syringeId, nowMs, this.config);
+         if (result.ok) {
+           this.lifecycle.setHiddenEvidence(hold.participantId, true, nowMs);
+-          this.reportTimeline('syringe_contaminated', 'Шприц заражён', nowMs);
++          this.lifecycle.reportSyringeContaminated(nowMs);
+         }
+         return;
+       }
+@@ -656,7 +679,8 @@ export class V1Mechanics {
+         if (task === null) return;
+         startTaskHold(this.world, hold.participantId, task);
+         completeTask(this.world, task, nowMs);
+-        this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs);
++        this.appendTerminal('floor_task_completed', `Задача ${task.taskId} выполнена`, nowMs, hold.anchorId);
++        this.checkFloorTasksCompleted(nowMs);
+         return;
+       }
+     }
+@@ -793,12 +817,44 @@ export class V1Mechanics {
+     return zone?.zoneId ?? anchorId;
+   }
+ 
+-  private appendTerminal(eventKind: V1TerminalEventKind, summary: string, nowMs: number): void {
++  private appendTerminal(eventKind: V1TerminalEventKind, summary: string, nowMs: number, anchorId?: string): void {
+     const manifest = this.getCurrentManifest();
+-    const zoneId = manifest?.zones[0]?.zoneId ?? 'unknown';
++    const zoneId = anchorId !== undefined ? this.zoneIdForAnchor(anchorId) : (manifest?.zones[0]?.zoneId ?? 'unknown');
+     appendTerminalEvent(this.world, eventKind, zoneId, summary, nowMs);
+   }
+ 
++  /** Синхронизирует статус участников (active/observer) с автоматом цикла матча. */
++  private syncParticipantStatuses(): void {
++    const matchParticipants = this.lifecycle.getState().participants;
++    for (const participant of matchParticipants) {
++      const player = this.world.players.get(participant.participantId);
++      if (player === undefined || player.status === participant.status) continue;
++      player.status = participant.status;
++      if (participant.status === 'observer') {
++        this.world.holds.delete(participant.participantId);
++        for (const scan of this.world.scans.values()) {
++          if (
++            scan.detectiveParticipantId === participant.participantId ||
++            scan.targetParticipantId === participant.participantId
++          ) {
++            scan.cancelled = true;
++          }
++        }
++      }
++    }
++  }
++
++  /** Если все задачи текущего этажа выполнены — переводит матч в эвакуацию. */
++  private checkFloorTasksCompleted(nowMs: number): void {
++    const manifest = this.getCurrentManifest();
++    if (manifest === null || manifest.tasks.length === 0) return;
++    if (this.lifecycle.getState().phase !== 'floor_active') return;
++    const allDone = manifest.tasks.every((task) => this.world.completedTaskIds.has(task.taskId));
++    if (allDone) {
++      this.lifecycle.completeFloor(nowMs);
++    }
++  }
++
+   /** Событие хронологии матча (публично раскрывается только в postgame_reveal). */
+   private reportTimeline(kind: V1TimelineEventKind, summary: string, nowMs: number): void {
+     if (this.lifecycle.getState().result !== null) return;
+diff --git a/core/src/v1/perception.ts b/core/src/v1/perception.ts
+index 702212a..3bc3539 100644
+--- a/core/src/v1/perception.ts
++++ b/core/src/v1/perception.ts
+@@ -177,28 +177,16 @@ export function createTerminalFilter(
+  * если на этаже есть генератор (иначе искажения оборудования не активируются).
+  */
+ export function createHoldLabelFilter(
+-  state: V1PerceptionState,
++  _state: V1PerceptionState,
+   context: () => V1PerceptionContext,
+   config: V1PerceptionConfig,
+-  idGenerator: () => string,
++  _idGenerator: () => string,
+ ): V1HoldLabelFilter {
+   return (holdKind, participantId, anchorId) => {
+     const ctx = context();
+     const generatorAnchorId = ctx.generatorAnchorId;
+     if (generatorAnchorId === null) return null;
+     if (!isCarrierGeneratorHold(ctx, participantId, holdKind, anchorId)) return null;
+-    upsertFlag(state, {
+-      distortionId: idGenerator(),
+-      kind: 'action_label_substitution',
+-      targetParticipantId: participantId,
+-      floorIndex: ctx.floorIndex,
+-      payload: {
+-        anchorId: generatorAnchorId,
+-        displayedLabel: config.generatorResetLabel,
+-        actualAction: 'power_cut',
+-      },
+-      expiresAtTick: null,
+-    });
+     return config.generatorResetLabel;
+   };
+ }
+@@ -370,8 +358,23 @@ export class V1Perception {
+     resetPerceptionFlags(this.state);
+   }
+ 
+-  /** Приватные флаги искажений участника. */
++  /** Приватные серверные флаги искажений участника (не отправляются клиенту). */
+   getFlags(participantId: ParticipantId): readonly PerceptionDistortionFlag[] {
+     return getDistortionFlags(this.state, participantId);
+   }
++
++  /**
++   * Готовые подписи якорей для UI конкретного участника (без утечки роли).
++   *
++   * Для Носителя на 2+ этаже с генератором подменяет подпись якоря генератора;
++   * для остальных участников возвращает пустую карту (используются штатные подписи).
++   */
++  getAnchorLabels(participantId: ParticipantId): Readonly<Record<string, string>> {
++    const ctx = this.context();
++    const generatorAnchorId = ctx.generatorAnchorId;
++    if (generatorAnchorId === null) return {};
++    const player = ctx.world.players.get(participantId);
++    if (player === undefined || player.role !== 'carrier' || ctx.floorIndex < 2) return {};
++    return { [generatorAnchorId]: this.config.generatorResetLabel };
++  }
+ }
+diff --git a/core/src/v1/projections.ts b/core/src/v1/projections.ts
+index 4c893d5..37a9bc9 100644
+--- a/core/src/v1/projections.ts
++++ b/core/src/v1/projections.ts
+@@ -1,11 +1,9 @@
+ import {
+-  PerceptionDistortionFlagSchema,
+   V1ActiveSlotSchema,
+   V1DetectiveScanResultSchema,
+   V1HiddenSlotSchema,
+   V1TerminalSummarySchema,
+   type ParticipantId,
+-  type PerceptionDistortionFlag,
+   type V1ActiveSlot,
+   type V1DetectiveScanResult,
+   type V1HiddenSlot,
+@@ -107,8 +105,8 @@ export interface V1PlayerView {
+   readonly hiddenSlot: V1HiddenSlot;
+   /** Свой статус симптомов (проявляются только после задержки). */
+   readonly symptomsActive: boolean;
+-  /** Свои активные флаги искажений (у остальных игроков — пусто). */
+-  readonly distortions: readonly PerceptionDistortionFlag[];
++  /** Готовые подписи якорей для UI игрока (без раскрытия скрытых серверных флагов). */
++  readonly anchorLabels: Readonly<Record<string, string>>;
+   /** Свои приватные результаты проверок Детектива. */
+   readonly scanResults: readonly V1DetectiveScanResult[];
+ }
+@@ -134,8 +132,8 @@ export interface V1PublicViewOptions {
+ 
+ /** Опции построения приватной проекции игрока. */
+ export interface V1PlayerViewOptions {
+-  /** Приватные флаги искажений, адресованные этому игроку. */
+-  readonly distortions?: readonly PerceptionDistortionFlag[];
++  /** Готовые подписи якорей для UI игрока (например, подмена подписи генератора Носителю). */
++  readonly anchorLabels?: Readonly<Record<string, string>>;
+   /** Приватные результаты проверок Детектива. */
+   readonly scanResults?: readonly V1ScanCompletion[];
+ }
+@@ -180,7 +178,7 @@ export function buildPublicView(
+     },
+     terminal: terminal === null ? null : V1TerminalSummarySchema.parse(terminal),
+     result: matchState.result,
+-    timeline: matchState.phase === 'postgame_reveal' ? [...matchState.timeline] : [],
++    timeline: matchState.phase === 'postgame_reveal' ? matchState.timeline.slice(-6) : [],
+   };
+ }
+ 
+@@ -202,9 +200,12 @@ export function buildPlayerView(
+ 
+   const revealed = matchState.phase === 'postgame_reveal';
+   const roleKnown = player.roleKnown || revealed;
+-  const distortions = (options?.distortions ?? [])
+-    .filter((flag) => flag.targetParticipantId === participantId)
+-    .map((flag) => PerceptionDistortionFlagSchema.parse(flag));
++  const anchorLabels: Record<string, string> = {};
++  if (options?.anchorLabels !== undefined) {
++    for (const [anchorId, label] of Object.entries(options.anchorLabels)) {
++      anchorLabels[anchorId] = label;
++    }
++  }
+   const scanResults = (options?.scanResults ?? [])
+     .filter((completion) => completion.detectiveParticipantId === participantId)
+     .map((completion) => V1DetectiveScanResultSchema.parse(completion.result));
+@@ -217,7 +218,7 @@ export function buildPlayerView(
+     activeSlot: V1ActiveSlotSchema.parse(player.inventory.activeSlot),
+     hiddenSlot: V1HiddenSlotSchema.parse(player.inventory.hiddenSlot),
+     symptomsActive: player.symptomsActive,
+-    distortions,
++    anchorLabels,
+     scanResults,
+   };
+ }
+diff --git a/core/src/v1/types.ts b/core/src/v1/types.ts
+index a745e35..b21277c 100644
+--- a/core/src/v1/types.ts
++++ b/core/src/v1/types.ts
+@@ -82,7 +82,7 @@ export interface V1MechanicsConfig {
+ export interface V1MechanicsPlayer {
+   readonly participantId: ParticipantId;
+   readonly role: V1Role;
+-  readonly status: 'active' | 'observer';
++  status: 'active' | 'observer';
+   position: V1WorldPosition;
+   inventory: V1Inventory;
+   /** Осознаёт ли игрок свою роль (асимметричная амнезия). */
+diff --git a/gateways/ws/src/server.ts b/gateways/ws/src/server.ts
+index 97bf22c..e1028c0 100644
+--- a/gateways/ws/src/server.ts
++++ b/gateways/ws/src/server.ts
+@@ -66,6 +66,7 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
+     relatedMessageId?: MessageId,
+   ): void {
+     if (record.socket.readyState !== 1) return;
++    if (isBackpressured(record.socket.bufferedAmount, deps.limits.maxBufferedBytes)) return;
+     const message = V1ServerEnvelopeSchema.parse({
+       protocolVersion: 'v1',
+       schemaVersion: 1,
+@@ -91,18 +92,6 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
+       sendError(record, 'PROTOCOL_INVALID_JSON', 'protocol.invalid_json', false);
+       return;
+     }
+-    const parsed = WsClientEnvelopeSchema.safeParse(json);
+-    if (parsed.success) {
+-      await routeWsMessage(record, parsed.data, {
+-        runtime: deps.hot.runtime,
+-        replication,
+-        now,
+-        inputRatePerSecond: deps.limits.inputRatePerSecond,
+-        sendError,
+-      });
+-      return;
+-    }
+-
+     const messageType =
+       typeof json === 'object' && json !== null && 'type' in json && typeof json.type === 'string'
+         ? json.type
+@@ -113,6 +102,16 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
+         sendV1Error(record, 'CONNECTION_NOT_READY', 'connection.not_ready', false);
+         return;
+       }
++      const currentNow = now();
++      if (currentNow - record.rateWindowStartedAt >= 1_000) {
++        record.rateWindowStartedAt = currentNow;
++        record.inputCount = 0;
++      }
++      record.inputCount += 1;
++      if (record.inputCount > deps.limits.inputRatePerSecond) {
++        sendV1Error(record, 'RATE_LIMITED', 'v1.rate_limited', true);
++        return;
++      }
+       const v1Parsed = V1ClientEnvelopeSchema.safeParse(json);
+       if (!v1Parsed.success) {
+         const relatedMessageId =
+@@ -128,7 +127,19 @@ export async function registerWsGateway(app: FastifyInstance, deps: WsGatewayDep
+         );
+         return;
+       }
+-      deps.v1.receive(record.context.actorId, v1Parsed.data, now());
++      deps.v1.receive(record.context.actorId, v1Parsed.data, currentNow);
++      return;
++    }
++
++    const parsed = WsClientEnvelopeSchema.safeParse(json);
++    if (parsed.success) {
++      await routeWsMessage(record, parsed.data, {
++        runtime: deps.hot.runtime,
++        replication,
++        now,
++        inputRatePerSecond: deps.limits.inputRatePerSecond,
++        sendError,
++      });
+       return;
+     }
+ 
+diff --git a/shared/contracts/src/v1/v1-views.ts b/shared/contracts/src/v1/v1-views.ts
+index 7dcd67c..d427520 100644
+--- a/shared/contracts/src/v1/v1-views.ts
++++ b/shared/contracts/src/v1/v1-views.ts
+@@ -6,7 +6,6 @@ import { MatchId, ParticipantId } from '../ids.js';
+ import { V1AirlockStateSchema, V1MatchPhaseSchema, V1MatchResultSchema, V1TimelineEventSchema } from './v1-match.js';
+ import { V1TerminalSummarySchema } from './v1-devices.js';
+ import { V1ActiveSlotSchema, V1HiddenSlotSchema, V1ItemTransferStateSchema } from './v1-inventory.js';
+-import { PerceptionDistortionFlagSchema } from './v1-perception.js';
+ import { V1DetectiveScanResultSchema, V1RoleSchema } from './v1-roles.js';
+ 
+ /**
+@@ -77,7 +76,7 @@ export const V1PlayerViewSchema = z
+     activeSlot: V1ActiveSlotSchema,
+     hiddenSlot: V1HiddenSlotSchema,
+     symptomsActive: z.boolean(),
+-    distortions: z.array(PerceptionDistortionFlagSchema).max(16),
++    anchorLabels: z.record(z.string().min(1).max(60), z.string().min(1).max(120)),
+     scanResults: z.array(V1DetectiveScanResultSchema).max(32),
+   })
+   .strict();
+diff --git a/tests/arch/core-manifest.json b/tests/arch/core-manifest.json
+index 981e5ac..0fd2493 100644
+--- a/tests/arch/core-manifest.json
++++ b/tests/arch/core-manifest.json
+@@ -45,7 +45,7 @@
+   "core/src/locations/index.ts": "b54fb5b0f5d27398fd871fc396c26ce4720819d5c616dbd282152f0d8c1b42c0",
+   "core/src/locations/location-service.ts": "c093a74f1081dd798a3446b7a04a5be2e40aefa82f4eb069daa1af789f71e9a7",
+   "core/src/match/index.ts": "573cfb530be0da4f9c2452eb25be1f4731d398566406d04e77a3d848b01a3885",
+-  "core/src/match/lifecycle.ts": "5ee6c0f311ae969928f5bcb4c209e02c063abb263fa3e3a4ffe678b3a601f0d3",
++  "core/src/match/lifecycle.ts": "30783dfcbd9315f8296e827f61be4d8de037d7dadeee95ee8d9260b729f25e8c",
+   "core/src/match/types.ts": "60aecf17a68cb8e062198ae2e7db36f605483f1e5db0986eef5318ca113a9687",
+   "core/src/services.ts": "130d0bf79699b13c388a12f6d3a0129b4a636b585573d15236f7d07f579802c5",
+   "core/src/session/index.ts": "e6582d9eb3a66caa6cd53dd4bc370b0fd9dfed0a8d31bb6b0891e27c23eba997",
+@@ -57,12 +57,12 @@
+   "core/src/v1/devices.ts": "e6bf3d368c5897f6c59c4f2158c970fc1cf4223a9df5cc83e2d4d39d7f5d1d0f",
+   "core/src/v1/index.ts": "f23cebae9bc9b7df34507fcc72733c53740d3d9a186f085c7258553bfc3141cd",
+   "core/src/v1/inventory.ts": "f99edfe4526a4a74fbc57ee0bbb24f980254274379c6efa4545dd9f951268e9b",
+-  "core/src/v1/mechanics.ts": "2b95ebb590216bd6ac6cafd8dd10d45462ef9251c46e801d5c6c3c545211386d",
+-  "core/src/v1/perception.ts": "55f81b5dc48f9e66a2bab9c1b8f90115dbe7346e1ba4f6f9826f58ec2e7d44bf",
+-  "core/src/v1/projections.ts": "80bda4355767b9ef4b4ed40f414a18eedf500cc101170e4ba4a26aa70b3d9322",
++  "core/src/v1/mechanics.ts": "1e0eb75e17312a12ee904ddb4bd108f809334b7e79b71c10443f5316278c1899",
++  "core/src/v1/perception.ts": "b2f7b2d0e1fdcf50e9cd9ea8deb5ce1275e05f484507547412f75230ba4c09d6",
++  "core/src/v1/projections.ts": "4d5ba177b94c589ef7d85f3bd8373cd7b88d2be742fd20dfc8277f5efb77f589",
+   "core/src/v1/roles.ts": "b1ac6547d306ad4be4cff76e54abd2f737f46324bd5642755afc8f1801acfa67",
+   "core/src/v1/tasks.ts": "ddec0c6c71784f2d7bef5512a50eb497359abe589d9b822fb947f20d75ebeb53",
+-  "core/src/v1/types.ts": "422d554288846011fd4505182f27614d21c474cf5432c394ca8f733cd80cc050",
++  "core/src/v1/types.ts": "83f09bf20ff9fe12b0cbb423c9730e522f8cdf2d2d82f49dc0d8f7a593914b13",
+   "core/src/views/location-views.ts": "fc23649bcf4932ce46c60f79e4c2f260f065a7630a34cf1a9be81684221e4bf4",
+   "core/src/worldpack/floor-manifest.ts": "b4b8503dd51b7feef1ea5471faec8d00daa70e759c7e17fd56a0f1076687bab5",
+   "core/src/worldpack/index.ts": "64cafbf577482d7fc5d73ce47e473180d36df7a079045681f6ebbd6ae6e69bec",
+diff --git a/tests/contract/v1-realtime-state.test.ts b/tests/contract/v1-realtime-state.test.ts
+index 602303f..1660fe9 100644
+--- a/tests/contract/v1-realtime-state.test.ts
++++ b/tests/contract/v1-realtime-state.test.ts
+@@ -49,7 +49,7 @@ const PLAYER_VIEW = {
+   activeSlot: { kind: 'empty' },
+   hiddenSlot: { kind: 'empty' },
+   symptomsActive: false,
+-  distortions: [],
++  anchorLabels: {},
+   scanResults: [],
+   hold: null,
+   scan: null,
+diff --git a/tests/integration/v1-projections-privacy.test.ts b/tests/integration/v1-projections-privacy.test.ts
+index 997ff85..6611600 100644
+--- a/tests/integration/v1-projections-privacy.test.ts
++++ b/tests/integration/v1-projections-privacy.test.ts
+@@ -43,7 +43,7 @@ describe('A4: искажения Носителя и проекции', () => {
+     expect(world.perception.getFlags(traitor!)).toHaveLength(0);
+   });
+ 
+-  it('этаж 1: приватная проекция Носителя содержит его флаг, чужие — нет', () => {
++  it('этаж 1: приватная проекция Носителя не раскрывает внутренние флаги искажений клиенту', () => {
+     const world = buildPerceptionWorld();
+     const [carrier, , , , civilian] = world.ids;
+     world.lifecycle.start(1_000);
+@@ -51,14 +51,15 @@ describe('A4: искажения Носителя и проекции', () => {
+     world.mechanics.readTerminal(carrier!, 'zone-hall', 1_000);
+ 
+     const carrierView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), carrier!, {
+-      distortions: world.perception.getFlags(carrier!),
++      anchorLabels: world.perception.getAnchorLabels(carrier!),
+     });
+     const civilianView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), civilian!, {
+-      distortions: world.perception.getFlags(carrier!),
++      anchorLabels: world.perception.getAnchorLabels(civilian!),
+     });
+-    expect(carrierView.distortions).toHaveLength(1);
+-    expect(civilianView.distortions).toHaveLength(0);
+-    expect(JSON.stringify(civilianView)).not.toMatch(/terminal_data_shift/);
++    expect('distortions' in carrierView).toBe(false);
++    expect('distortions' in civilianView).toBe(false);
++    expect(JSON.stringify(carrierView)).not.toMatch(/terminal_data_shift|action_label_substitution|actualAction/);
++    expect(JSON.stringify(civilianView)).not.toMatch(/terminal_data_shift|action_label_substitution|actualAction/);
+   });
+ 
+   it('этаж 2: Носитель видит подменённую подпись, сервер реально отключает питание', () => {
+diff --git a/tests/integration/v1-ws-privacy.test.ts b/tests/integration/v1-ws-privacy.test.ts
+index 6aaee0e..7ec6fef 100644
+--- a/tests/integration/v1-ws-privacy.test.ts
++++ b/tests/integration/v1-ws-privacy.test.ts
+@@ -336,14 +336,14 @@ describe('A5 real WebSocket: персональный v1-канал и прив
+     const carrierClient = await connect('player-two');
+     const traitorClient = await connect('player-three');
+ 
+-    // Носитель читает терминал: сервер выдаёт ему приватный флаг искажения.
++    // Носитель читает терминал: сводка приходит, но сырые флаги искажений не утекают в playerView.
+     carrierClient.sendV1('scene:terminal:read', { zoneId: 'zone-lab' });
+-    await carrierClient.waitForV1('scene:terminal:summary');
+-    const carrierWithFlag = await carrierClient.waitForV1(
+-      'match:v1:state',
+-      (message) => (message.payload.playerView?.distortions.length ?? 0) > 0,
++    const carrierSummary = await carrierClient.waitForV1('scene:terminal:summary');
++    const carrierWithFlag = await carrierClient.waitForV1('match:v1:state');
++    expect(carrierSummary.payload.zoneId).toBe('zone-lab');
++    expect(JSON.stringify(carrierWithFlag.payload.playerView)).not.toMatch(
++      /distortions|terminal_data_shift|actualAction/,
+     );
+-    expect(carrierWithFlag.payload.playerView?.distortions[0]?.kind).toBe('terminal_data_shift');
+ 
+     // Предатель знает свою роль — значит проверка на утечку роли не vacuous.
+     const traitorState = await traitorClient.waitForV1(
+@@ -438,4 +438,19 @@ describe('A5 real WebSocket: персональный v1-канал и прив
+     const holdState = await civilianClient.waitForV1('scene:hold:state');
+     expect(holdState.payload.accepted).toBe(true);
+   });
++
++  it('ограничивает частоту v1-команд (rate limit) и возвращает RATE_LIMITED', async () => {
++    const civilianClient = await connect('player-one');
++
++    // Шлём пачку v1-команд, превышающую лимит inputRatePerSecond (30/s по умолчанию).
++    for (let i = 0; i < 100; i += 1) {
++      civilianClient.sendV1('scene:terminal:read', { zoneId: 'zone-lab' });
++    }
++    const rateLimited = await civilianClient.waitForV1(
++      'match:v1:error',
++      (message) => message.payload.code === 'RATE_LIMITED',
++    );
++    expect(rateLimited.payload.code).toBe('RATE_LIMITED');
++    expect(rateLimited.payload.retryable).toBe(true);
++  });
+ });
+diff --git a/tests/unit/echelon1-regressions.test.ts b/tests/unit/echelon1-regressions.test.ts
+new file mode 100644
+index 0000000..e1f4472
+--- /dev/null
++++ b/tests/unit/echelon1-regressions.test.ts
+@@ -0,0 +1,603 @@
++import { readFileSync } from 'node:fs';
++import { resolve } from 'node:path';
++
++import {
++  FloorManifestSchema,
++  MatchId,
++  MessageId,
++  ParticipantId,
++  V1PlayerViewSchema,
++  V1ServerEnvelopeSchema,
++  type FloorManifest,
++  type V1ClientEnvelope,
++  type V1MatchConfig,
++  type V1ServerEnvelope,
++  type WsServerMessageType,
++} from '@mnemosin/contracts';
++import {
++  buildPlayerView,
++  V1MatchLifecycle,
++  V1Mechanics,
++  V1Perception,
++  type V1MatchFloor,
++  type V1MechanicsConfig,
++  type V1PerceptionConfig,
++} from '@mnemosin/core';
++import { loadV1RuntimeConfig, V1Session } from '@mnemosin/server';
++import {
++  GameWorld,
++  getCollisionWorld,
++  setCollisionWorld,
++  updatePortalState,
++  type GameWorldCanvasHost,
++  type GameWorldConnectionInfo,
++  type GameWorldFrameScheduler,
++  type GameWorldInputPort,
++  type GameWorldRendererPort,
++  type GameWorldWsPort,
++  type WsServerMessage,
++} from '@mnemosin/client';
++import { describe, expect, it } from 'vitest';
++
++const MATCH_ID = MatchId.parse('00000000-0000-4000-8000-000000000901');
++const P1 = ParticipantId.parse('00000000-0000-4000-8000-000000000911');
++const P2 = ParticipantId.parse('00000000-0000-4000-8000-000000000912');
++const P3 = ParticipantId.parse('00000000-0000-4000-8000-000000000913');
++const P4 = ParticipantId.parse('00000000-0000-4000-8000-000000000914');
++const P5 = ParticipantId.parse('00000000-0000-4000-8000-000000000915');
++const P6 = ParticipantId.parse('00000000-0000-4000-8000-000000000916');
++const SIX_PLAYERS = [P1, P2, P3, P4, P5, P6] as const;
++
++const GREYBOX_MANIFEST: FloorManifest = FloorManifestSchema.parse(
++  JSON.parse(readFileSync(resolve(process.cwd(), 'tests/fixtures/floor-manifest.v1.greybox.json'), 'utf8')),
++);
++const FLOOR_2_MANIFEST: FloorManifest = { ...GREYBOX_MANIFEST, floorId: 'floor-2', floorIndex: 2 };
++const FLOOR_3_MANIFEST: FloorManifest = { ...GREYBOX_MANIFEST, floorId: 'floor-3', floorIndex: 3 };
++const RUNTIME_CONFIG = loadV1RuntimeConfig(process.cwd());
++
++const MATCH_CONFIG: V1MatchConfig = {
++  totalFloors: 3,
++  introFloorDurationMs: 60_000,
++  standardFloorDurationMs: 120_000,
++  sterilizationDurationMs: 15_000,
++  evacuationWindowMs: 15_000,
++  airlockDurationMs: 100_000,
++};
++
++const THREE_FLOORS: readonly V1MatchFloor[] = [
++  { floorIndex: 1, floorId: 'floor-1' },
++  { floorIndex: 2, floorId: 'floor-2' },
++  { floorIndex: 3, floorId: 'floor-3' },
++];
++
++const MECHANICS_CONFIG: V1MechanicsConfig = RUNTIME_CONFIG.mechanics;
++
++const PERCEPTION_CONFIG: V1PerceptionConfig = {
++  rng: () => 0.5,
++  terminalCountShiftMax: 1,
++  terminalTimestampShiftMaxMs: 5_000,
++  terminalOmitEntryChance: 0,
++  generatorResetLabel: 'Сброс перегрузки генератора',
++};
++
++function createSixPlayerLifecycle(): V1MatchLifecycle {
++  let seq = 0;
++  return new V1MatchLifecycle({
++    matchId: MATCH_ID,
++    config: MATCH_CONFIG,
++    floors: THREE_FLOORS,
++    participants: [
++      { participantId: P1, role: 'carrier', status: 'active' },
++      { participantId: P2, role: 'traitor', status: 'active' },
++      { participantId: P3, role: 'detective', status: 'active' },
++      { participantId: P4, role: 'civilian', status: 'active' },
++      { participantId: P5, role: 'civilian', status: 'active' },
++      { participantId: P6, role: 'civilian', status: 'active' },
++    ],
++    idGenerator: () => {
++      seq += 1;
++      return `00000000-0000-4000-8000-${seq.toString().padStart(12, '0')}`;
++    },
++  });
++}
++
++function enterAirlock(lifecycle: V1MatchLifecycle, nowMs: number): void {
++  lifecycle.completeFloor(nowMs);
++  for (const id of SIX_PLAYERS) {
++    if (lifecycle.getState().phase !== 'evacuation') break;
++    lifecycle.markReachedAirlock(id, nowMs + 100);
++  }
++}
++
++// ---------------------------------------------------------------------------
++// Блок 1: V1MatchLifecycle
++// ---------------------------------------------------------------------------
++
++describe('Echelon 1 · Блок 1: V1MatchLifecycle', () => {
++  it('1.1 голоса за разных кандидатов не суммируются и завершаются пропуском без изгнания', () => {
++    const lifecycle = createSixPlayerLifecycle();
++    lifecycle.start(0);
++    enterAirlock(lifecycle, 1_000);
++
++    // 4 игрока голосуют за 4 разных цели (порог 4, но у каждого кандидата по 1 голосу).
++    lifecycle.submitAirlockVote(P1, { action: 'eject', targetParticipantId: P2 }, 50_000);
++    lifecycle.submitAirlockVote(P2, { action: 'eject', targetParticipantId: P3 }, 50_100);
++    lifecycle.submitAirlockVote(P3, { action: 'eject', targetParticipantId: P4 }, 50_200);
++    const res = lifecycle.submitAirlockVote(P4, { action: 'eject', targetParticipantId: P5 }, 50_300);
++
++    expect(res.voteResult).toEqual({ outcome: 'skipped', ejectedCount: 0 });
++    expect(lifecycle.getState().phase).toBe('floor_active');
++    expect(lifecycle.getState().currentFloorIndex).toBe(2);
++    expect(lifecycle.getState().participants.every((p) => p.status === 'active')).toBe(true);
++  });
++
++  it('1.2 ничья 3-против-3 переводит голосование в skipped и разблокирует setAirlockReady', () => {
++    const lifecycle = createSixPlayerLifecycle();
++    lifecycle.start(0);
++    enterAirlock(lifecycle, 1_000);
++
++    lifecycle.submitAirlockVote(P1, { action: 'eject', targetParticipantId: P4 }, 50_000);
++    lifecycle.submitAirlockVote(P2, { action: 'eject', targetParticipantId: P4 }, 50_100);
++    lifecycle.submitAirlockVote(P3, { action: 'eject', targetParticipantId: P4 }, 50_200);
++    lifecycle.submitAirlockVote(P4, { action: 'eject', targetParticipantId: P2 }, 50_300);
++    lifecycle.submitAirlockVote(P5, { action: 'eject', targetParticipantId: P2 }, 50_400);
++    const res = lifecycle.submitAirlockVote(P6, { action: 'eject', targetParticipantId: P2 }, 50_500);
++
++    expect(res.voteResult).toEqual({ outcome: 'skipped', ejectedCount: 0 });
++    expect(lifecycle.getState().phase).toBe('floor_active');
++    expect(lifecycle.getState().currentFloorIndex).toBe(2);
++  });
++
++  it('1.3 reportSyringeContaminated уменьшает cleanSyringesAvailable в публичной проекции', () => {
++    const lifecycle = createSixPlayerLifecycle();
++    lifecycle.start(0);
++    enterAirlock(lifecycle, 1_000);
++    for (const id of SIX_PLAYERS) {
++      if (lifecycle.getState().phase !== 'airlock') break;
++      lifecycle.submitAirlockVote(id, { action: 'skip' }, 50_000);
++    }
++    expect(lifecycle.getPublicProjection().cleanSyringesAvailable).toBe(2);
++
++    lifecycle.reportSyringeContaminated(51_000);
++    expect(lifecycle.getPublicProjection().cleanSyringesAvailable).toBe(1);
++  });
++});
++
++// ---------------------------------------------------------------------------
++// Блок 2: V1Mechanics
++// ---------------------------------------------------------------------------
++
++describe('Echelon 1 · Блок 2: V1Mechanics', () => {
++  it('2.1–2.5 синхронизация observer, сброс якорей на startFloor, реальная зона терминала, автозавершение этажа и заражение шприца', () => {
++    const floor1Alt: FloorManifest = {
++      ...GREYBOX_MANIFEST,
++      anchors: GREYBOX_MANIFEST.anchors.map((a) =>
++        a.anchorId === 'anchor-generator' ? { ...a, cell: { gx: 5, gy: 2 } } : a,
++      ),
++    };
++    const floor2Alt: FloorManifest = {
++      ...FLOOR_2_MANIFEST,
++      anchors: FLOOR_2_MANIFEST.anchors.map((a) =>
++        a.anchorId === 'anchor-generator'
++          ? { ...a, anchorId: 'anchor-generator-f2' }
++          : a.anchorId === 'anchor-purifier'
++            ? { ...a, anchorId: 'anchor-purifier-f2' }
++            : a,
++      ),
++    };
++
++    const lifecycle = createSixPlayerLifecycle();
++    let mechSeq = 100;
++    const mechanics = new V1Mechanics({
++      lifecycle,
++      idGenerator: () => {
++        mechSeq += 1;
++        return `00000000-0000-4000-8000-${mechSeq.toString().padStart(12, '0')}`;
++      },
++      floors: [floor1Alt, floor2Alt, FLOOR_3_MANIFEST],
++      config: MECHANICS_CONFIG,
++      players: [
++        { participantId: P1, role: 'carrier', position: { x: 2.5, y: 4.5 } },
++        { participantId: P2, role: 'traitor', position: { x: 5.5, y: 3.5 } },
++        { participantId: P3, role: 'detective', position: { x: 2.7, y: 4.5 } },
++        { participantId: P4, role: 'civilian', position: { x: 2.8, y: 4.5 } },
++        { participantId: P5, role: 'civilian', position: { x: 2.9, y: 4.5 } },
++        { participantId: P6, role: 'civilian', position: { x: 3.0, y: 4.5 } },
++      ],
++    });
++
++    lifecycle.start(0);
++    mechanics.startFloor(1, 0);
++
++    // 2.3: запись в терминал берёт реальную зону якоря (anchor-generator -> zone-lab), а не hardcoded zone-hall
++    mechanics.startHold(P2, 'anchor-generator', 'sabotage_generator', 100);
++    mechanics.tick(100 + MECHANICS_CONFIG.generatorSabotageHoldMs + 50);
++    expect(mechanics.getWorldState().terminalLog.some((entry) => entry.zoneId === 'zone-lab')).toBe(true);
++
++    // Восстанавливаем питание генератора после саботажа, чтобы все задачи этажа были доступны
++    let now = 100 + MECHANICS_CONFIG.generatorSabotageHoldMs + 100;
++    mechanics.startHold(P4, 'anchor-generator', 'repair_generator', now);
++    now += MECHANICS_CONFIG.generatorRepairHoldMs + 100;
++    mechanics.tick(now);
++
++    // 2.4: выполнение всех обязательных задач этажа вызывает lifecycle.completeFloor() -> evacuation
++    for (const task of floor1Alt.tasks) {
++      if (task.primitive === 'read') {
++        mechanics.readAnchor(P4, task.targetAnchorId ?? task.anchorId, now);
++        now += 50;
++      } else if (task.primitive === 'hold') {
++        mechanics.startHold(P4, task.anchorId, 'generic_task', now);
++        now += (task.durationMs ?? 5_000) + 50;
++      } else if (task.primitive === 'keypad') {
++        mechanics.submitKeypad(P4, task.taskId, task.sequence ?? [], now);
++        now += 50;
++      } else {
++        const itemId = task.availability?.requiredItemId ?? `task-item-${task.taskId}`;
++        mechanics.pickupItem(P4, 'task_item', itemId, now);
++        mechanics.insertTaskItem(P4, task.targetAnchorId ?? task.anchorId, itemId, now + 10);
++        now += 50;
++      }
++      mechanics.tick(now);
++    }
++    expect([...mechanics.getWorldState().completedTaskIds].sort()).toEqual(floor1Alt.tasks.map((t) => t.taskId).sort());
++    expect(lifecycle.getState().phase).toBe('evacuation');
++
++    // 2.1: опоздавший игрок (P6) становится observer в lifecycle, и mechanics.tick() синхронизирует его статус
++    for (const id of [P1, P2, P3, P4, P5]) {
++      lifecycle.markReachedAirlock(id, now + 100);
++    }
++    now += MATCH_CONFIG.evacuationWindowMs + 200;
++    lifecycle.tick(now);
++    mechanics.tick(now);
++    expect(mechanics.getWorldState().players.get(P6)?.status).toBe('observer');
++
++    // 2.2: startFloor(2) обновляет generator.anchorId и purifier.anchorId из манифеста 2-го этажа и чистит holds/tasks
++    mechanics.startFloor(2, now + 100);
++    expect(mechanics.getWorldState().generator.anchorId).toBe('anchor-generator-f2');
++    expect(mechanics.getWorldState().purifier.anchorId).toBe('anchor-purifier-f2');
++    expect(mechanics.getWorldState().holds.size).toBe(0);
++    expect(mechanics.getWorldState().completedTaskIds.size).toBe(0);
++
++    // 2.5: contaminate_syringe вызывает lifecycle.reportSyringeContaminated()
++    for (const id of [P1, P2, P3, P4, P5]) {
++      if (lifecycle.getState().phase !== 'airlock') break;
++      lifecycle.submitAirlockVote(id, { action: 'skip' }, now + 200);
++    }
++    mechanics.tick(now + 350);
++    expect(lifecycle.getPublicProjection().cleanSyringesAvailable).toBe(2);
++    const issuedSyringeId = [...mechanics.getWorldState().syringes.keys()][0];
++    expect(issuedSyringeId).toBeDefined();
++    mechanics.pickupItem(P2, 'syringe', issuedSyringeId!, now + 400);
++    mechanics.startHold(P2, 'anchor-generator-f2', 'contaminate_syringe', now + 500);
++    mechanics.tick(now + 500 + MECHANICS_CONFIG.contaminateHoldMs + 50);
++    expect(lifecycle.getPublicProjection().cleanSyringesAvailable).toBe(1);
++  });
++});
++
++// ---------------------------------------------------------------------------
++// Блок 3: V1Perception & V1PlayerViewSchema
++// ---------------------------------------------------------------------------
++
++describe('Echelon 1 · Блок 3: V1Perception и сокрытие distortions', () => {
++  it('3.1–3.2 V1PlayerViewSchema отклоняет distortions, а getAnchorLabels скрывает роль Носителя', () => {
++    const validView = {
++      participantId: P1,
++      phase: 'floor_active',
++      role: null,
++      roleKnown: false,
++      activeSlot: { kind: 'empty' },
++      hiddenSlot: { kind: 'empty' },
++      symptomsActive: false,
++      anchorLabels: { 'anchor-generator': 'Сброс перегрузки генератора' },
++      scanResults: [],
++    };
++    expect(V1PlayerViewSchema.safeParse(validView).success).toBe(true);
++    expect(V1PlayerViewSchema.safeParse({ ...validView, distortions: [] }).success).toBe(false);
++
++    const lifecycle = createSixPlayerLifecycle();
++    let mechSeq = 200;
++    const mechanics = new V1Mechanics({
++      lifecycle,
++      idGenerator: () => {
++        mechSeq += 1;
++        return `00000000-0000-4000-8000-${mechSeq.toString().padStart(12, '0')}`;
++      },
++      floors: [GREYBOX_MANIFEST, FLOOR_2_MANIFEST, FLOOR_3_MANIFEST],
++      config: MECHANICS_CONFIG,
++      players: [
++        { participantId: P1, role: 'carrier', position: { x: 2.5, y: 4.5 } },
++        { participantId: P2, role: 'traitor', position: { x: 2.5, y: 4.5 } },
++        { participantId: P3, role: 'detective', position: { x: 2.5, y: 4.5 } },
++        { participantId: P4, role: 'civilian', position: { x: 2.5, y: 4.5 } },
++        { participantId: P5, role: 'civilian', position: { x: 2.5, y: 4.5 } },
++        { participantId: P6, role: 'civilian', position: { x: 2.5, y: 4.5 } },
++      ],
++    });
++    let flagSeq = 0;
++    const perception = new V1Perception({
++      mechanics,
++      config: PERCEPTION_CONFIG,
++      idGenerator: () => {
++        flagSeq += 1;
++        return `00000000-0000-4000-8000-${flagSeq.toString().padStart(12, '0')}`;
++      },
++    });
++
++    lifecycle.start(0);
++    mechanics.startFloor(2, 0);
++
++    // getHoldLabel и getAnchorLabels не имеют побочных эффектов
++    const carrierLabels = perception.getAnchorLabels(P1);
++    const civilianLabels = perception.getAnchorLabels(P4);
++    expect(carrierLabels['anchor-generator']).toBe(PERCEPTION_CONFIG.generatorResetLabel);
++    expect(civilianLabels['anchor-generator']).toBeUndefined();
++    expect(perception.getFlags(P1)).toHaveLength(0);
++
++    const view = buildPlayerView(mechanics.getWorldState(), lifecycle.getState(), P1, {
++      anchorLabels: carrierLabels,
++    });
++    expect('distortions' in view).toBe(false);
++    expect(view.anchorLabels['anchor-generator']).toBe(PERCEPTION_CONFIG.generatorResetLabel);
++  });
++});
++
++// ---------------------------------------------------------------------------
++// Блок 4: V1Session
++// ---------------------------------------------------------------------------
++
++describe('Echelon 1 · Блок 4: V1Session', () => {
++  const S_CIV = ParticipantId.parse('00000000-0000-4000-8000-000000000801');
++  const S_CAR = ParticipantId.parse('00000000-0000-4000-8000-000000000802');
++  const S_TRA = ParticipantId.parse('00000000-0000-4000-8000-000000000803');
++  const SESSION_PLAYERS = [S_CIV, S_CAR, S_TRA] as const;
++
++  function makeEnvelope<T extends V1ClientEnvelope['type']>(
++    type: T,
++    payload: Extract<V1ClientEnvelope, { type: T }>['payload'],
++  ): V1ClientEnvelope {
++    return {
++      protocolVersion: 'v1',
++      schemaVersion: 1,
++      messageId: MessageId.parse('00000000-0000-4000-8000-000000000899'),
++      type,
++      payload,
++    } as V1ClientEnvelope;
++  }
++
++  function decodeFrames(frames: readonly string[]): V1ServerEnvelope[] {
++    return frames.map((raw) => V1ServerEnvelopeSchema.parse(JSON.parse(raw)));
++  }
++
++  it('4.1 отклонённая команда не вызывает publishAll другим игрокам', () => {
++    const session = new V1Session({
++      matchId: MATCH_ID,
++      manifests: [GREYBOX_MANIFEST],
++      players: [
++        { participantId: S_CIV, position: { x: 2.5, y: 4.5 } },
++        { participantId: S_CAR, position: { x: 6.5, y: 3.5 } },
++        { participantId: S_TRA, position: { x: 5.5, y: 3.5 } },
++      ],
++      config: RUNTIME_CONFIG,
++      roles: ['civilian', 'carrier', 'traitor'],
++    });
++    const framesCiv: string[] = [];
++    const framesCar: string[] = [];
++    session.attach(
++      { participantId: S_CIV, matchId: MATCH_ID, connectionId: 'c1', send: (f) => framesCiv.push(f) },
++      1_000,
++    );
++    session.attach(
++      { participantId: S_CAR, matchId: MATCH_ID, connectionId: 'c2', send: (f) => framesCar.push(f) },
++      1_000,
++    );
++    framesCiv.length = 0;
++    framesCar.length = 0;
++
++    // Некорректная команда (голосование вне фазы airlock) -> ошибка отправителю, другим ничего не шлётся.
++    session.receive(S_CIV, makeEnvelope('match:airlock:vote', { matchId: MATCH_ID, action: 'skip' }), 1_100);
++
++    const civMessages = decodeFrames(framesCiv);
++    expect(civMessages.some((m) => m.type === 'match:v1:error')).toBe(true);
++    expect(framesCar).toHaveLength(0);
++  });
++
++  it('4.4–4.5 deliverCleanSyringe через scene:item:insert на evacuation_zone и авто-reveal после всех догадок', () => {
++    const evacAnchor = GREYBOX_MANIFEST.anchors.find((a) => a.kind === 'evacuation_zone');
++    expect(evacAnchor).toBeDefined();
++
++    const evacPos = { x: evacAnchor!.cell.gx + 0.5, y: evacAnchor!.cell.gy + 0.5 };
++    const session = new V1Session({
++      matchId: MATCH_ID,
++      manifests: [GREYBOX_MANIFEST],
++      players: SESSION_PLAYERS.map((participantId) => ({ participantId, position: { ...evacPos } })),
++      config: {
++        ...RUNTIME_CONFIG,
++        match: { ...RUNTIME_CONFIG.match, totalFloors: 3 },
++      },
++      roles: ['civilian', 'carrier', 'traitor'],
++    });
++    const framesCiv: string[] = [];
++    const framesCar: string[] = [];
++    const framesTra: string[] = [];
++    session.attach(
++      { participantId: S_CIV, matchId: MATCH_ID, connectionId: 'c1', send: (f) => framesCiv.push(f) },
++      1_000,
++    );
++    session.attach(
++      { participantId: S_CAR, matchId: MATCH_ID, connectionId: 'c2', send: (f) => framesCar.push(f) },
++      1_000,
++    );
++    session.attach(
++      { participantId: S_TRA, matchId: MATCH_ID, connectionId: 'c3', send: (f) => framesTra.push(f) },
++      1_000,
++    );
++
++    // Продвигаем lifecycle на финальный 3-й этаж (1 -> 2 -> 3) и синхронизируем mechanics через tick().
++    const lc = session.lifecycle;
++    let t = 2_000;
++    for (let floor = 1; floor <= 2; floor += 1) {
++      lc.completeFloor(t);
++      t += 100;
++      for (const id of SESSION_PLAYERS) {
++        if (lc.getState().phase !== 'evacuation') break;
++        lc.markReachedAirlock(id, t);
++      }
++      t += 100;
++      for (const id of SESSION_PLAYERS) {
++        if (lc.getState().phase !== 'airlock') break;
++        lc.submitAirlockVote(id, { action: 'skip' }, t);
++      }
++      t += 100;
++      session.mechanics.tick(t);
++    }
++    expect(lc.getState().currentFloorIndex).toBe(3);
++
++    // 4.4: Доставка чистого шприца на финальном этаже через scene:item:insert на evacuation_zone
++    const issuedSyringeId = [...session.mechanics.getWorldState().syringes.keys()][0];
++    expect(issuedSyringeId).toBeDefined();
++    session.mechanics.pickupItem(S_CIV, 'syringe', issuedSyringeId!, t);
++    session.receive(
++      S_CIV,
++      makeEnvelope('scene:item:insert', { anchorId: evacAnchor!.anchorId, itemId: issuedSyringeId! }),
++      t + 100,
++    );
++    expect(lc.getPublicProjection().cleanSyringesDelivered).toBe(1);
++
++    // 4.5: Автоматический reveal() и рассылка match:postgame:reveal после догадок от всех участников
++    lc.reportGoalUnreachable(t + 200);
++    framesCiv.length = 0;
++    for (const id of SESSION_PLAYERS) {
++      session.receive(
++        id,
++        makeEnvelope('match:postgame:guess', {
++          guess: {
++            suspectedCarrierId: S_CAR,
++            suspectedTraitorId: S_TRA,
++          },
++        }),
++        t + 300,
++      );
++    }
++    expect(lc.getState().phase).toBe('postgame_reveal');
++    const civMessages = decodeFrames(framesCiv);
++    expect(civMessages.some((m) => m.type === 'match:postgame:reveal')).toBe(true);
++  });
++});
++
++// ---------------------------------------------------------------------------
++// Блок 5: Клиент (collision.ts & GameWorld.ts)
++// ---------------------------------------------------------------------------
++
++describe('Echelon 1 · Блок 5: клиентская коллизия и GameWorld', () => {
++  it('5.4 updatePortalState сопоставляет и portalId, и stateObjectId', () => {
++    setCollisionWorld({
++      bounds: { minGx: 0, minGy: 0, maxGx: 2, maxGy: 1 },
++      cells: [
++        { gx: 0, gy: 0, walkable: true },
++        { gx: 1, gy: 0, walkable: true },
++      ],
++      edges: [
++        {
++          from: { gx: 0, gy: 0 },
++          to: { gx: 1, gy: 0 },
++          blocksMovement: false,
++          portalId: 'portal-door-1',
++        },
++      ],
++      portals: [
++        {
++          portalId: 'portal-door-1',
++          kind: 'door',
++          cells: [
++            { gx: 0, gy: 0 },
++            { gx: 1, gy: 0 },
++          ],
++          stateObjectId: 'obj-door-uuid-1',
++          initialState: 'closed',
++        },
++      ],
++    });
++    updatePortalState('obj-door-uuid-1', 'open');
++    expect(getCollisionWorld()?.portals[0]?.state).toBe('open');
++    updatePortalState('portal-door-1', 'closed');
++    expect(getCollisionWorld()?.portals[0]?.state).toBe('closed');
++  });
++
++  it('5.5 GameWorld.start() прерывается после destroy() во время асинхронной инициализации', async () => {
++    let resolveInit!: () => void;
++    const initPromise = new Promise<void>((r) => {
++      resolveInit = r;
++    });
++    let destroyed = false;
++    let clientReadyCalls = 0;
++
++    const fakeWs: GameWorldWsPort = {
++      on<T extends WsServerMessageType>(_type: T, _handler: (m: WsServerMessage<T>) => void) {
++        return () => {};
++      },
++      send() {},
++      sendClientReady() {
++        clientReadyCalls += 1;
++      },
++      requestResync() {},
++      isReady: () => true,
++      getConnectionInfo: (): GameWorldConnectionInfo => ({
++        actorId: P1,
++        inputStreamId: MATCH_ID,
++        lastRttMs: 10,
++        lastSceneSequence: null,
++        worldEpoch: 1,
++      }),
++    };
++
++    const fakeRenderer: GameWorldRendererPort = {
++      init: () => initPromise,
++      setWorldBounds() {},
++      setFloorVisuals() {},
++      setSceneObjects() {},
++      syncActors() {},
++      centerCameraOn() {},
++      updateLighting() {},
++      resize() {},
++      destroy() {
++        destroyed = true;
++      },
++    };
++
++    const fakeInput: GameWorldInputPort = {
++      attach() {},
++      detach() {},
++      reset() {},
++      setOnChange() {},
++      getDirection: () => ({ x: 0, y: 0 }),
++    };
++
++    const fakeScheduler: GameWorldFrameScheduler = {
++      request: () => 1,
++      cancel() {},
++      now: () => 0,
++    };
++
++    const fakeHost: GameWorldCanvasHost = {
++      clientWidth: 800,
++      clientHeight: 600,
++      appendChild() {},
++    };
++
++    const world = new GameWorld({
++      ws: fakeWs,
++      host: fakeHost,
++      renderer: fakeRenderer,
++      input: fakeInput,
++      scheduler: fakeScheduler,
++    });
++
++    const startPromise = world.start();
++    world.destroy();
++    resolveInit();
++    await startPromise;
++
++    expect(destroyed).toBe(true);
++    expect(clientReadyCalls).toBe(0);
++  });
++});
+diff --git a/tests/unit/match-lifecycle.test.ts b/tests/unit/match-lifecycle.test.ts
+index a2c5e69..e89efea 100644
+--- a/tests/unit/match-lifecycle.test.ts
++++ b/tests/unit/match-lifecycle.test.ts
+@@ -520,11 +520,15 @@ describe('V1MatchLifecycle — двухшаговый финал', () => {
+     expectAppError(() => lifecycle.reveal(4_000), 'CONFLICT');
+   });
+ 
+-  it('fail-closed: хронология короче 4 событий не публикуется', () => {
++  it('публикует короткую хронологию (< 4 событий) при раннем завершении матча без выброса исключения', () => {
+     const lifecycle = createLifecycle(3);
+     lifecycle.start(0);
+     lifecycle.reportGoalUnreachable(1_000);
+-    expectAppError(() => lifecycle.reveal(2_000), 'CONFLICT');
++    lifecycle.reveal(2_000);
++    const state = lifecycle.getState();
++    expect(state.phase).toBe('postgame_reveal');
++    expect(state.timeline.length).toBeGreaterThan(0);
++    expect(state.timeline.length).toBeLessThan(4);
+   });
+ });
+ 
+diff --git a/tests/unit/v1-perception-engine.test.ts b/tests/unit/v1-perception-engine.test.ts
+index e1e387b..7ddfdb3 100644
+--- a/tests/unit/v1-perception-engine.test.ts
++++ b/tests/unit/v1-perception-engine.test.ts
+@@ -137,13 +137,20 @@ describe('искажения v1: подмена смысла действия (2
+     expect(world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-trash-bin')).toBeNull();
+   });
+ 
+-  it('формирует приватный флаг action_label_substitution только Носителю', () => {
++  it('getHoldLabel чист (без побочных эффектов), а startHold фиксирует приватный флаг action_label_substitution только Носителю', () => {
+     const world = buildPerceptionWorld();
+     const [carrier, , , , civilian] = world.ids;
+     world.lifecycle.start(1_000);
+     world.mechanics.startFloor(2, 1_000);
+-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
+ 
++    // Чтение подписи не мутирует флаги искажений.
++    expect(world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator')).toBe(
++      'Сброс перегрузки генератора',
++    );
++    expect(world.perception.getFlags(carrier!)).toHaveLength(0);
++
++    // Реальный старт удержания фиксирует флаг только Носителю.
++    world.mechanics.startHold(carrier!, 'anchor-generator', 'repair_generator', 2_000);
+     const flags = world.perception.getFlags(carrier!);
+     expect(flags).toHaveLength(1);
+     expect(flags[0]?.kind).toBe('action_label_substitution');
+@@ -151,13 +158,14 @@ describe('искажения v1: подмена смысла действия (2
+     expect(JSON.stringify(flags)).not.toMatch(/playerName|displayName/);
+   });
+ 
+-  it('не дублирует флаг при повторных запросах подписи', () => {
++  it('не дублирует флаг при повторных удержаниях на том же этаже', () => {
+     const world = buildPerceptionWorld();
+     const [carrier] = world.ids;
+     world.lifecycle.start(1_000);
+     world.mechanics.startFloor(2, 1_000);
+-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
+-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
++    world.mechanics.startHold(carrier!, 'anchor-generator', 'repair_generator', 2_000);
++    world.mechanics.cancelHold(carrier!);
++    world.mechanics.startHold(carrier!, 'anchor-generator', 'repair_generator', 3_000);
+     expect(world.perception.getFlags(carrier!)).toHaveLength(1);
+   });
+ 
+diff --git a/tests/unit/v1-perception-projections-branches.test.ts b/tests/unit/v1-perception-projections-branches.test.ts
+index e7d0dbd..1592357 100644
+--- a/tests/unit/v1-perception-projections-branches.test.ts
++++ b/tests/unit/v1-perception-projections-branches.test.ts
+@@ -255,12 +255,10 @@ describe('границы движка искажений', () => {
+ 
+     world.mechanics.startFloor(2, 1_000);
+     const labelFilter = createHoldLabelFilter(state, () => world.perception.context(), TEST_PERCEPTION_CONFIG, nextId);
+-    labelFilter('repair_generator', carrier!, 'anchor-generator');
++    expect(labelFilter('repair_generator', carrier!, 'anchor-generator')).toBe('Сброс перегрузки генератора');
+ 
+-    world.mechanics.startFloor(3, 1_000);
+-    labelFilter('repair_generator', carrier!, 'anchor-generator');
+-
+-    expect(state.flagsByParticipant.get(carrier!)).toHaveLength(3);
++    // createHoldLabelFilter чист (без побочных эффектов): флаги не добавляются при чтении подписи.
++    expect(state.flagsByParticipant.get(carrier!)).toHaveLength(1);
+   });
+ });
+ 
+diff --git a/tests/unit/v1-projections.test.ts b/tests/unit/v1-projections.test.ts
+index 81356be..a4e6498 100644
+--- a/tests/unit/v1-projections.test.ts
++++ b/tests/unit/v1-projections.test.ts
+@@ -118,21 +118,21 @@ describe('проекции v1: приватный слой игрока', () =>
+     expect(JSON.stringify(view)).not.toMatch(/item-1/);
+   });
+ 
+-  it('показывает свои флаги искажений и не чужие', () => {
++  it('скрывает сырые флаги искажений и передаёт готовые anchorLabels без утечки роли', () => {
+     const world = buildPerceptionWorld();
+     const [carrier, , , , civilian] = world.ids;
+     world.lifecycle.start(1_000);
+     world.mechanics.startFloor(2, 1_000);
+-    world.mechanics.getHoldLabel(carrier!, 'repair_generator', 'anchor-generator');
+ 
+     const carrierView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), carrier!, {
+-      distortions: world.perception.getFlags(carrier!),
++      anchorLabels: world.perception.getAnchorLabels(carrier!),
+     });
+     const civilianView = buildPlayerView(world.mechanics.getWorldState(), world.lifecycle.getState(), civilian!, {
+-      distortions: world.perception.getFlags(carrier!),
++      anchorLabels: { 'anchor-generator': 'Ремонт генератора' },
+     });
+-    expect(carrierView.distortions).toHaveLength(1);
+-    expect(civilianView.distortions).toHaveLength(0);
++    expect('distortions' in carrierView).toBe(false);
++    expect(carrierView.anchorLabels['anchor-generator']).toBe('Сброс перегрузки генератора');
++    expect(civilianView.anchorLabels['anchor-generator']).toBe('Ремонт генератора');
+   });
+ 
+   it('показывает только свои результаты проверок Детектива', () => {

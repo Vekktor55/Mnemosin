@@ -1,0 +1,7 @@
+{
+  "speedCellsPerSecond": 2,
+  "playerRadius": 0.3,
+  "accelerationSeconds": 0.12,
+  "decelerationSeconds": 0.08,
+  "fixedDtSeconds": 0.05
+}
